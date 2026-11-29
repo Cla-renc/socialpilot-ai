@@ -17,6 +17,7 @@ class BrandContentDraft extends Model
     protected $fillable = [
         'user_id',
         'brand_id',
+        'recommendation_id',
         'title',
         'platform',
         'content_type',
@@ -58,6 +59,11 @@ class BrandContentDraft extends Model
     public function brand(): BelongsTo
     {
         return $this->belongsTo(Brand::class);
+    }
+
+    public function recommendation(): BelongsTo
+    {
+        return $this->belongsTo(TrendRecommendation::class, 'recommendation_id');
     }
 
     public function generationJob(): BelongsTo

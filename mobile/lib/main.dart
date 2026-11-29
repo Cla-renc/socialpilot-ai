@@ -3749,6 +3749,25 @@ class _ContentDraftDetailScreenState extends State<ContentDraftDetailScreen> {
         actions: [
           if (!_loading && _draft != null) ...[
             IconButton(
+              icon: const Icon(Icons.schedule),
+              onPressed: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => SchedulePostScreen(
+                      initialBrandId: widget.brand.id,
+                      initialDraftId: widget.draftId,
+                      initialTitle: _titleCtrl.text,
+                      initialCaption: _captionCtrl.text.isNotEmpty ? _captionCtrl.text : _bodyCtrl.text,
+                      initialPlatform: _draft?['platform']?.toString(),
+                      service: widget.service,
+                      onScheduled: _load,
+                    ),
+                  ),
+                );
+              },
+              tooltip: 'Schedule post',
+            ),
+            IconButton(
               icon: _saving ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.save),
               onPressed: _saving ? null : _save,
               tooltip: 'Save',
@@ -4051,6 +4070,41 @@ class _TrendIntelligenceScreenState extends State<TrendIntelligenceScreen> {
       if (mounted) {
         _showMessage(context, 'Recommendation marked as $status.');
         _load();
+      }
+    } catch (e) {
+      if (mounted) _showMessage(context, e.toString());
+    }
+  }
+
+  Future<void> _promoteRec(Map<String, dynamic> rec) async {
+    final brandId = _brandId;
+    final recId = int.tryParse(rec['id']?.toString() ?? '');
+    if (brandId == null || recId == null) return;
+    try {
+      final res = await _service.promoteRecommendationToDraft(brandId, recId);
+      final draft = res['data'] as Map<String, dynamic>?;
+      final draftId = int.tryParse(draft?['id']?.toString() ?? '');
+      final isAlreadyPromoted = res['already_promoted'] == true;
+      final message = isAlreadyPromoted
+          ? 'Recommendation already promoted to a draft.'
+          : 'Draft created successfully!';
+
+      if (mounted) {
+        _showMessage(context, message);
+        await _load();
+      }
+
+      final selectedBrand = _brands.where((b) => b.id == brandId).firstOrNull;
+      if (draftId != null && selectedBrand != null && mounted) {
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => ContentDraftDetailScreen(
+              brand: selectedBrand,
+              draftId: draftId,
+              service: _service,
+            ),
+          ),
+        );
       }
     } catch (e) {
       if (mounted) _showMessage(context, e.toString());
@@ -4639,6 +4693,18 @@ class _TrendIntelligenceScreenState extends State<TrendIntelligenceScreen> {
                               Row(
                                 mainAxisAlignment: MainAxisAlignment.end,
                                 children: [
+                                  FilledButton.icon(
+                                    key: Key('promote-rec-${rec['id']}'),
+                                    onPressed: () => _promoteRec(rec),
+                                    icon: const Icon(Icons.edit_note, size: 16),
+                                    label: Text(
+                                      rec['promoted_draft_id'] != null
+                                          ? 'Open Draft'
+                                          : 'Create Draft',
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
                                   TextButton.icon(
                                     onPressed: () => _updateRecStatus(rec, 'saved'),
                                     icon: const Icon(Icons.bookmark_add, size: 16),
@@ -5922,10 +5988,24 @@ class _CalendarScreenState extends State<CalendarScreen> {
 // ─────────────────────────────────────────────────────────────────────────────
 
 class SchedulePostScreen extends StatefulWidget {
-  const SchedulePostScreen({super.key, this.service, this.onScheduled});
+  const SchedulePostScreen({
+    super.key,
+    this.service,
+    this.onScheduled,
+    this.initialBrandId,
+    this.initialDraftId,
+    this.initialTitle,
+    this.initialCaption,
+    this.initialPlatform,
+  });
 
   final AuthService? service;
   final VoidCallback? onScheduled;
+  final int? initialBrandId;
+  final int? initialDraftId;
+  final String? initialTitle;
+  final String? initialCaption;
+  final String? initialPlatform;
 
   @override
   State<SchedulePostScreen> createState() => _SchedulePostScreenState();
@@ -5948,6 +6028,12 @@ class _SchedulePostScreenState extends State<SchedulePostScreen> {
   void initState() {
     super.initState();
     _service = widget.service ?? AuthService();
+    _selectedBrandId = widget.initialBrandId;
+    if (widget.initialTitle != null) _titleController.text = widget.initialTitle!;
+    if (widget.initialCaption != null) _captionController.text = widget.initialCaption!;
+    if (widget.initialPlatform != null && widget.initialPlatform!.isNotEmpty) {
+      _platform = widget.initialPlatform!.toLowerCase();
+    }
     _loadBrands();
   }
 
@@ -5957,7 +6043,7 @@ class _SchedulePostScreenState extends State<SchedulePostScreen> {
       if (mounted) {
         setState(() {
           _brands = brands;
-          if (brands.isNotEmpty) {
+          if (_selectedBrandId == null && brands.isNotEmpty) {
             _selectedBrandId = brands.first.id;
           }
         });
@@ -5994,6 +6080,7 @@ class _SchedulePostScreenState extends State<SchedulePostScreen> {
 
     try {
       await _service.createScheduledPost(_selectedBrandId!, {
+        if (widget.initialDraftId != null) 'content_draft_id': widget.initialDraftId,
         'title': _titleController.text.trim(),
         'caption': _captionController.text.trim(),
         'platform': _platform,
@@ -7297,6 +7384,25 @@ class AuthService {
       body: {'feedback': feedback},
     );
     return _responseObject(response, 'data');
+  }
+
+  Future<Map<String, dynamic>> promoteRecommendationToDraft(
+    int brandId,
+    int recommendationId, {
+    String? platform,
+    String? format,
+    String? hook,
+  }) async {
+    final response = await _request(
+      'POST',
+      '/brands/$brandId/recommendations/$recommendationId/promote-to-draft',
+      body: {
+        'platform': ?platform,
+        'format': ?format,
+        'hook': ?hook,
+      },
+    );
+    return response;
   }
 
   Future<Map<String, dynamic>> markNotificationRead(String id) async {

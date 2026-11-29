@@ -154,6 +154,7 @@ Route::prefix('v1')->group(function () {
         Route::get('/brands/{brand}/recommendations/{recommendation}', [BrandTrendController::class, 'showRecommendation']);
         Route::post('/brands/{brand}/recommendations/{recommendation}/status', [BrandTrendController::class, 'updateRecommendationStatus']);
         Route::post('/brands/{brand}/recommendations/{recommendation}/feedback', [BrandTrendController::class, 'recommendationFeedback']);
+        Route::post('/brands/{brand}/recommendations/{recommendation}/promote-to-draft', [BrandTrendController::class, 'promoteToDraft']);
 
         Route::get('/brands/{brand}/members', [BrandMemberController::class, 'index']);
         Route::post('/brands/{brand}/members', [BrandMemberController::class, 'store']);

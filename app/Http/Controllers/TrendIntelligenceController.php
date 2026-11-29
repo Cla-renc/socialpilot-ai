@@ -7,6 +7,7 @@ use App\Models\BrandTrendPreference;
 use App\Models\TrendFeedback;
 use App\Models\TrendRecommendation;
 use App\Models\TrendingTopic;
+use App\Services\TrendRecommendationPromotionService;
 use App\Services\TrendResearchService;
 use App\Services\TrendSourceRegistry;
 use Illuminate\Http\RedirectResponse;
@@ -184,6 +185,28 @@ class TrendIntelligenceController extends Controller
         }
 
         return redirect()->route('brands.trends.index', $brand)->with('success', 'Recommendation feedback recorded.');
+    }
+
+    public function promoteToDraft(
+        Request $request,
+        Brand $brand,
+        TrendRecommendation $recommendation,
+        TrendRecommendationPromotionService $promotionService
+    ): RedirectResponse {
+        $this->authorizeBrand($request, $brand);
+        abort_unless($recommendation->brand_id === $brand->id, 404);
+
+        $validated = $request->validate([
+            'platform' => ['nullable', 'string', 'max:32'],
+            'format' => ['nullable', 'string', 'max:40'],
+            'hook' => ['nullable', 'string'],
+        ]);
+
+        $result = $promotionService->promote($request->user(), $brand, $recommendation, $validated);
+
+        return redirect()
+            ->route('brands.content.show', [$brand, $result['draft']])
+            ->with('success', $result['message']);
     }
 
     public function updatePreferences(Request $request, Brand $brand): RedirectResponse

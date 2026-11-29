@@ -279,4 +279,163 @@ void main() {
     expect(dismissRequests, hasLength(1));
     expect(jsonDecode(dismissRequests[0].body)['status'], 'dismissed');
   });
+
+  test('promoteRecommendationToDraft sends POST with correct endpoint and body', () async {
+    final requests = <http.Request>[];
+    final service = _service((request) async {
+      requests.add(request);
+      return http.Response(
+        jsonEncode({
+          'already_promoted': false,
+          'message': 'Draft created successfully!',
+          'data': {'id': 99, 'title': 'Promoted Post'},
+        }),
+        201,
+      );
+    });
+
+    final res = await service.promoteRecommendationToDraft(
+      7,
+      42,
+      platform: 'linkedin',
+      format: 'carousel',
+      hook: 'Hook test',
+    );
+
+    expect(requests, hasLength(1));
+    expect(requests[0].url.path, '/api/v1/brands/7/recommendations/42/promote-to-draft');
+    expect(requests[0].method, 'POST');
+    final body = jsonDecode(requests[0].body);
+    expect(body['platform'], 'linkedin');
+    expect(body['format'], 'carousel');
+    expect(body['hook'], 'Hook test');
+    expect(res['data']['id'], 99);
+  });
+
+  testWidgets('tapping Create Draft triggers promotion and navigates or updates state', (tester) async {
+    final requests = <http.Request>[];
+    final recommendationItem = {
+      'id': 404,
+      'brand_id': 1,
+      'score': 90,
+      'relevance_classification': 'direct',
+      'suggested_format': 'carousel',
+      'status': 'generated',
+      'promoted_draft_id': null,
+      'topic': {'id': 801, 'title': 'Serverless Edge AI'},
+      'content_package': {'recommended_angle': 'Deploying models to edge nodes.'},
+    };
+
+    final service = _service((request) async {
+      requests.add(request);
+      final path = request.url.path;
+      if (path == '/api/v1/brands') {
+        return http.Response(jsonEncode({'data': [{'id': 1, 'name': 'EdgeCorp'}]}), 200);
+      }
+      if (path == '/api/v1/brands/1/recommendations') {
+        return http.Response(jsonEncode({'data': [recommendationItem]}), 200);
+      }
+      if (path == '/api/v1/brands/1/recommendations/404/promote-to-draft') {
+        return http.Response(
+          jsonEncode({
+            'already_promoted': false,
+            'message': 'Draft created successfully!',
+            'data': {'id': 55, 'title': 'Serverless Edge AI'},
+          }),
+          201,
+        );
+      }
+      if (path == '/api/v1/brands/1/content/55') {
+        return http.Response(
+          jsonEncode({
+            'data': {
+              'id': 55,
+              'brand_id': 1,
+              'title': 'Serverless Edge AI',
+              'status': 'draft',
+              'platform': 'linkedin',
+              'content_format': 'carousel',
+            },
+          }),
+          200,
+        );
+      }
+      if (path == '/api/v1/brands/1/trends') {
+        return http.Response(jsonEncode({'data': <dynamic>[]}), 200);
+      }
+      if (path == '/api/v1/brands/1/trends/sources') {
+        return http.Response(jsonEncode({'data': []}), 200);
+      }
+      if (path == '/api/v1/brands/1/trends/status') {
+        return http.Response(jsonEncode({'data': null}), 200);
+      }
+      return http.Response('{}', 200);
+    });
+
+    await tester.pumpWidget(MaterialApp(home: TrendIntelligenceScreen(service: service)));
+    await tester.pumpAndSettle();
+
+    final createDraftButton = find.byKey(const Key('promote-rec-404'));
+    await tester.scrollUntilVisible(
+      createDraftButton,
+      500,
+      scrollable: find.byType(Scrollable).first,
+    );
+
+    expect(createDraftButton, findsOneWidget);
+    expect(find.text('Create Draft'), findsOneWidget);
+
+    await tester.tap(createDraftButton);
+    await tester.pumpAndSettle();
+
+    final promoteRequests = requests.where((r) => r.url.path == '/api/v1/brands/1/recommendations/404/promote-to-draft').toList();
+    expect(promoteRequests, hasLength(1));
+  });
+
+  testWidgets('already promoted recommendation renders Open Draft button', (tester) async {
+    final recommendationItem = {
+      'id': 505,
+      'brand_id': 1,
+      'score': 85,
+      'relevance_classification': 'direct',
+      'suggested_format': 'post',
+      'status': 'used',
+      'promoted_draft_id': 77,
+      'topic': {'id': 901, 'title': 'Observability Trends'},
+      'content_package': {'recommended_angle': 'Next gen metrics.'},
+    };
+
+    final service = _service((request) async {
+      final path = request.url.path;
+      if (path == '/api/v1/brands') {
+        return http.Response(jsonEncode({'data': [{'id': 1, 'name': 'ObservaCorp'}]}), 200);
+      }
+      if (path == '/api/v1/brands/1/recommendations') {
+        return http.Response(jsonEncode({'data': [recommendationItem]}), 200);
+      }
+      if (path == '/api/v1/brands/1/trends') {
+        return http.Response(jsonEncode({'data': <dynamic>[]}), 200);
+      }
+      if (path == '/api/v1/brands/1/trends/sources') {
+        return http.Response(jsonEncode({'data': []}), 200);
+      }
+      if (path == '/api/v1/brands/1/trends/status') {
+        return http.Response(jsonEncode({'data': null}), 200);
+      }
+      return http.Response('{}', 200);
+    });
+
+    await tester.pumpWidget(MaterialApp(home: TrendIntelligenceScreen(service: service)));
+    await tester.pumpAndSettle();
+
+    final openDraftButton = find.byKey(const Key('promote-rec-505'));
+    await tester.scrollUntilVisible(
+      openDraftButton,
+      500,
+      scrollable: find.byType(Scrollable).first,
+    );
+
+    expect(openDraftButton, findsOneWidget);
+    expect(find.text('Open Draft'), findsOneWidget);
+  });
 }

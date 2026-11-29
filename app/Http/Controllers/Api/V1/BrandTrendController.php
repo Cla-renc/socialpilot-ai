@@ -9,6 +9,7 @@ use App\Models\TrendFeedback;
 use App\Models\TrendRecommendation;
 use App\Models\TrendResearchJob;
 use App\Models\TrendingTopic;
+use App\Services\TrendRecommendationPromotionService;
 use App\Services\TrendResearchService;
 use App\Services\TrendSourceRegistry;
 use Illuminate\Http\Request;
@@ -335,6 +336,34 @@ class BrandTrendController extends Controller
         return response()->json(['data' => $this->recommendationPayload($recommendation)]);
     }
 
+    public function promoteToDraft(
+        Request $request,
+        Brand $brand,
+        TrendRecommendation $recommendation,
+        TrendRecommendationPromotionService $promotionService
+    ) {
+        $this->authorizeBrand($request, $brand);
+        abort_unless($recommendation->brand_id === $brand->id, 404);
+
+        $validated = $request->validate([
+            'platform' => ['nullable', 'string', 'max:32'],
+            'format' => ['nullable', 'string', 'max:40'],
+            'hook' => ['nullable', 'string'],
+            'title' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        $result = $promotionService->promote($request->user(), $brand, $recommendation, $validated);
+
+        $statusCode = $result['already_promoted'] ? 200 : 201;
+
+        return response()->json([
+            'message' => $result['message'],
+            'already_promoted' => $result['already_promoted'],
+            'data' => $result['draft'],
+            'recommendation' => $this->recommendationPayload($recommendation->fresh(['topic.sources', 'promotedDraft'])),
+        ], $statusCode);
+    }
+
     private function authorizeBrand(Request $request, Brand $brand): void
     {
         abort_unless($brand->user_id === $request->user()->id, 404, 'Brand not found.');
@@ -419,6 +448,8 @@ class BrandTrendController extends Controller
             'suggested_format' => $rec->suggested_format,
             'status' => $rec->status,
             'feedback_status' => $rec->feedback_status,
+            'promoted_draft_id' => $rec->promoted_draft_id,
+            'is_promoted' => ! empty($rec->promoted_draft_id),
             'created_at' => $rec->created_at,
             'updated_at' => $rec->updated_at,
             'topic' => $rec->relationLoaded('topic') && $rec->topic ? [

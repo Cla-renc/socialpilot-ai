@@ -22,6 +22,7 @@ class TrendRecommendation extends Model
         'suggested_format',
         'status',
         'feedback_status',
+        'promoted_draft_id',
     ];
 
     protected function casts(): array
@@ -41,5 +42,10 @@ class TrendRecommendation extends Model
     public function topic(): BelongsTo
     {
         return $this->belongsTo(TrendingTopic::class, 'trend_topic_id');
+    }
+
+    public function promotedDraft(): BelongsTo
+    {
+        return $this->belongsTo(BrandContentDraft::class, 'promoted_draft_id');
     }
 }

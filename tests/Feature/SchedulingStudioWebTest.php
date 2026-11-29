@@ -120,4 +120,25 @@ class SchedulingStudioWebTest extends TestCase
         $response = $this->actingAs($otherUser)->get(route('brands.scheduling.schedule', $this->brand));
         $response->assertStatus(403);
     }
+
+    public function test_schedule_post_page_preselects_draft_when_draft_id_provided(): void
+    {
+        $draft = BrandContentDraft::create([
+            'brand_id' => $this->brand->id,
+            'user_id'  => $this->user->id,
+            'title'    => 'Promoted Draft For 1-Click Scheduling',
+            'prompt'   => 'Promoted from trend rec',
+            'body'     => 'Ready to schedule body copy',
+            'status'   => 'draft',
+        ]);
+
+        $response = $this->actingAs($this->user)->get(
+            route('brands.scheduling.schedule', [$this->brand, 'draft_id' => $draft->id])
+        );
+
+        $response->assertOk();
+        $response->assertSee('value="' . $draft->id . '"', false);
+        $response->assertSee('selected');
+        $response->assertSee('Promoted Draft For 1-Click Scheduling');
+    }
 }

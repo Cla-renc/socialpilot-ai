@@ -29,7 +29,7 @@
                         <select id="draftSelect" class="input" style="width:100%;" onchange="onDraftChange()">
                             <option value="">-- Choose an existing draft or enter manual content --</option>
                             @foreach($drafts as $d)
-                                <option value="{{ $d->id }}" data-title="{{ e($d->title) }}" data-body="{{ e($d->body ?: $d->content) }}" data-caption="{{ e($d->caption) }}">
+                                <option value="{{ $d->id }}" data-title="{{ e($d->title) }}" data-body="{{ e($d->body ?: $d->content) }}" data-caption="{{ e($d->caption) }}" {{ request('draft_id') == $d->id ? 'selected' : '' }}>
                                     #{{ $d->id }} - {{ $d->title }} ({{ ucfirst($d->status) }})
                                 </option>
                             @endforeach
@@ -259,6 +259,9 @@
             document.getElementById('scheduledDate').value = tomorrow.toISOString().split('T')[0];
 
             fetchBestTimes('instagram');
+            if (document.getElementById('draftSelect')?.value) {
+                onDraftChange();
+            }
         });
     </script>
 </x-app-layout>

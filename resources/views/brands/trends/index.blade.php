@@ -271,9 +271,17 @@
                                 </p>
                             @endif
                         </div>
-                        <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;margin-top:1rem;padding-top:0.75rem;border-top:1px solid #e2e8f0;">
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;margin-top:1rem;padding-top:0.75rem;border-top:1px solid #e2e8f0;flex-wrap:wrap;">
                             <span class="muted" style="font-size:0.8rem;">Status: {{ \Illuminate\Support\Str::headline($rec->status) }}</span>
-                            <div style="display:flex;gap:0.4rem;">
+                            <div style="display:flex;gap:0.4rem;align-items:center;">
+                                @if ($rec->promoted_draft_id)
+                                    <a href="{{ route('brands.content.show', [$brand, $rec->promoted_draft_id]) }}" class="button" style="font-size:0.8rem;padding:0.25rem 0.6rem;background:#4f46e5;color:#fff;text-decoration:none;border-radius:4px;">View Draft</a>
+                                @else
+                                    <form method="POST" action="{{ route('brands.trends.recommendations.promote', [$brand, $rec]) }}">
+                                        @csrf
+                                        <button class="button" type="submit" onclick="this.disabled=true;this.innerText='Creating...';this.form.submit();" style="font-size:0.8rem;padding:0.25rem 0.6rem;background:#4f46e5;color:#fff;border-radius:4px;border:none;cursor:pointer;">Create Draft</button>
+                                    </form>
+                                @endif
                                 @if ($rec->status !== 'saved')
                                     <form method="POST" action="{{ route('brands.trends.recommendations.status', [$brand, $rec]) }}">
                                         @csrf

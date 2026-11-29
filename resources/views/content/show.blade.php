@@ -11,6 +11,7 @@
                 </p>
             </div>
             <div class="page-tools">
+                <a href="{{ route('brands.scheduling.schedule', [$brand, 'draft_id' => $draft->id]) }}" class="button" style="background:#059669;color:#fff;border-radius:4px;text-decoration:none;">Schedule post</a>
                 <a href="{{ route('brands.content.index', $brand) }}" class="button-secondary">Library</a>
                 <a href="{{ route('brands.content.studio', $brand) }}" class="button-secondary">New content</a>
             </div>

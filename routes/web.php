@@ -61,6 +61,8 @@ Route::middleware(['auth', 'verified'])->group(function () {
         ->name('brands.trends.recommendations.status');
     Route::post('/brands/{brand}/recommendations/{recommendation}/feedback', [TrendIntelligenceController::class, 'recommendationFeedback'])
         ->name('brands.trends.recommendations.feedback');
+    Route::post('/brands/{brand}/recommendations/{recommendation}/promote-to-draft', [TrendIntelligenceController::class, 'promoteToDraft'])
+        ->name('brands.trends.recommendations.promote');
 
     // Phase 6 — Content Studio
     Route::get('/brands/{brand}/content', [ContentStudioController::class, 'index'])
