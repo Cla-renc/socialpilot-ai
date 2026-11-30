@@ -346,18 +346,42 @@ class SchedulingIntelligenceService
         }
 
         $proposedAccount = $proposedSlot['social_account_id'] ?? null;
+        $proposedPlatform = strtolower(trim((string) ($proposedSlot['platform'] ?? '')));
+        $proposedDraftId = $proposedSlot['content_draft_id'] ?? null;
+
         foreach ($existingPosts as $ep) {
             $epTime = isset($ep['scheduled_at']) ? strtotime($ep['scheduled_at']) : null;
             if (!$epTime) continue;
 
             $diff = abs($proposedTime - $epTime);
-            if ($proposedAccount && isset($ep['social_account_id']) && (string) $proposedAccount === (string) $ep['social_account_id']) {
+            $epAccount = $ep['social_account_id'] ?? null;
+            $epPlatform = strtolower(trim((string) ($ep['platform'] ?? '')));
+            $epDraftId = $ep['content_draft_id'] ?? null;
+
+            if ($proposedAccount && $epAccount && (string) $proposedAccount === (string) $epAccount) {
                 if ($diff < ($minGapMinutes * 60)) {
                     $conflicts[] = [
                         'code'                 => 'ACCOUNT_COLLISION',
                         'severity'             => $diff < 300 ? 'error' : 'warning',
                         'message'              => 'Account already has a scheduled post within this time window.',
                         'suggested_resolution' => "Maintain at least {$minGapMinutes} minutes gap.",
+                    ];
+                }
+            } elseif ($proposedPlatform && $epPlatform && $proposedPlatform === $epPlatform) {
+                if ($diff < ($minGapMinutes * 60)) {
+                    $isExactDuplicate = ($diff === 0) && (
+                        ($proposedDraftId && $proposedDraftId == $epDraftId)
+                        || (!$proposedAccount && !$epAccount)
+                    );
+                    $conflicts[] = [
+                        'code'                 => $isExactDuplicate ? 'EXACT_DUPLICATE_COLLISION' : 'PLATFORM_COLLISION',
+                        'severity'             => $isExactDuplicate ? 'error' : 'warning',
+                        'message'              => $isExactDuplicate
+                            ? "An identical post is already scheduled on '{$proposedPlatform}' at this exact time."
+                            : "Platform '{$proposedPlatform}' already has a post scheduled around this time window.",
+                        'suggested_resolution' => $isExactDuplicate
+                            ? "Duplicate scheduling detected. Use an existing post or select a different time/platform."
+                            : "Space posts across different days or hours to avoid audience saturation.",
                     ];
                 }
             }

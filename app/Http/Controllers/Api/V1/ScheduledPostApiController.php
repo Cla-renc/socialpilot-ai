@@ -84,14 +84,37 @@ class ScheduledPostApiController extends Controller
             'media_asset_ids.*'         => ['integer', 'exists:media_assets,id'],
             'allow_past'                => ['nullable', 'boolean'],
             'force'                     => ['nullable', 'boolean'],
+            'idempotency_key'           => ['nullable', 'string', 'max:255'],
         ]);
+
+        $idempotencyKey = $request->header('Idempotency-Key') ?? $request->input('idempotency_key');
+        if ($idempotencyKey !== null) {
+            $idempotencyKey = trim((string) $idempotencyKey);
+            if (strlen($idempotencyKey) < 1 || strlen($idempotencyKey) > 255 || !preg_match('/^[\x21-\x7E]+$/', $idempotencyKey)) {
+                return response()->json([
+                    'message' => 'The provided Idempotency-Key header is invalid.',
+                    'errors'  => [
+                        'idempotency_key' => ['The Idempotency-Key must be an ASCII string between 1 and 255 characters.'],
+                    ],
+                ], 422);
+            }
+            $validated['idempotency_key'] = $idempotencyKey;
+            $validated['is_explicit_idempotency_key'] = true;
+        }
 
         $post = $this->schedulingService->schedulePost($request->user(), $brand, $validated);
 
+        $isReplay = !($post->wasRecentlyCreated ?? true);
+        $headers = [];
+        if ($isReplay) {
+            $headers['X-Idempotency-Replay'] = 'true';
+        }
+
         return response()->json([
-            'message' => 'Post successfully scheduled.',
-            'data'    => $post,
-        ], 201);
+            'message'           => $isReplay ? 'Existing scheduled post retrieved.' : 'Post successfully scheduled.',
+            'data'              => $post,
+            'idempotent_replay' => $isReplay,
+        ], $isReplay ? 200 : 201, $headers);
     }
 
     /**

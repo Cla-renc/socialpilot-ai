@@ -33,6 +33,8 @@ class ScheduledPost extends Model
         'cancellation_reason',
         'failure_reason',
         'metadata',
+        'idempotency_key',
+        'request_hash',
     ];
 
     protected $casts = [
@@ -44,6 +46,16 @@ class ScheduledPost extends Model
         'is_approved'        => 'boolean',
         'autopilot_managed'  => 'boolean',
     ];
+
+    protected static function booted(): void
+    {
+        static::deleting(function (ScheduledPost $post) {
+            if ($post->idempotency_key && !str_contains($post->idempotency_key, ':del:')) {
+                $post->idempotency_key = substr($post->idempotency_key, 0, 40) . ':del:' . $post->id;
+                $post->saveQuietly();
+            }
+        });
+    }
 
     public function user(): BelongsTo
     {

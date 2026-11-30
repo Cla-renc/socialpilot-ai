@@ -96,14 +96,26 @@ class SchedulingConflictDetector:
             # Collision condition B: Exact same platform on brand within buffer
             elif proposed_platform and ep_platform and proposed_platform == ep_platform:
                 if diff_seconds < (min_gap_minutes * 60):
+                    proposed_draft_id = proposed_slot.get("content_draft_id")
+                    ep_draft_id = ep.get("content_draft_id")
+                    is_exact_duplicate = (diff_seconds == 0) and (
+                        (proposed_draft_id and proposed_draft_id == ep_draft_id)
+                        or (not proposed_account_id and not ep_account_id)
+                    )
                     conflicts.append({
-                        "code": "PLATFORM_COLLISION",
-                        "severity": "warning",
+                        "code": "EXACT_DUPLICATE_COLLISION" if is_exact_duplicate else "PLATFORM_COLLISION",
+                        "severity": "error" if is_exact_duplicate else "warning",
                         "existing_post_id": ep.get("id"),
                         "message": (
+                            f"An identical post is already scheduled on '{proposed_platform}' at {ep_dt.isoformat()}."
+                            if is_exact_duplicate else
                             f"Platform '{proposed_platform}' already has a post scheduled around {ep_dt.isoformat()}."
                         ),
-                        "suggested_resolution": "Space posts across different days or hours to avoid audience saturation.",
+                        "suggested_resolution": (
+                            "Duplicate scheduling detected. Use an existing post or select a different time/platform."
+                            if is_exact_duplicate else
+                            "Space posts across different days or hours to avoid audience saturation."
+                        ),
                     })
 
         # 3. Blackout periods check

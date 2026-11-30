@@ -26,6 +26,7 @@ class SchedulingConflictService
             ->get()
             ->map(fn (ScheduledPost $p) => [
                 'id'                => $p->id,
+                'content_draft_id'  => $p->content_draft_id,
                 'scheduled_at'      => $p->scheduled_at->toIso8601String(),
                 'platform'          => $p->platforms->first()?->platform,
                 'social_account_id' => $p->platforms->first()?->social_account_id,

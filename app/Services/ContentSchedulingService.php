@@ -114,12 +114,97 @@ class ContentSchedulingService
             }
         }
 
-        // 6. Check conflicts
+        // 6. Approval requirement
+        $requiresApproval = (bool) ($data['requires_approval'] ?? ($brand->autopilotSetting?->requires_approval ?? false));
+        $isApproved = (bool) ($data['is_approved'] ?? false);
+        $status = $requiresApproval && !$isApproved ? 'awaiting_approval' : 'scheduled';
+
+        // 7. Idempotency Key & Request Hash calculation
+        $normalizedPlatforms = collect($platformVersions)->map(fn ($p) => [
+            'platform'          => strtolower($p['platform'] ?? ''),
+            'social_account_id' => !empty($p['social_account_id']) ? (int) $p['social_account_id'] : null,
+        ])->sortBy('platform')->values()->all();
+
+        $normalizedPayload = [
+            'brand_id'          => (int) $brand->id,
+            'content_draft_id'  => $contentDraft?->id ? (int) $contentDraft->id : null,
+            'title'             => $data['title'] ?? ($contentDraft?->title ?: null),
+            'caption'           => $data['caption'] ?? ($contentDraft?->caption ?: null),
+            'body'              => $data['body'] ?? ($contentDraft?->body ?: null),
+            'scheduled_at'      => $scheduledAtUtc->toIso8601String(),
+            'timezone'          => $tz,
+            'requires_approval' => $requiresApproval,
+            'platforms'         => $normalizedPlatforms,
+        ];
+        $requestHash = hash('sha256', json_encode($normalizedPayload, JSON_UNESCAPED_SLASHES));
+
+        $isExplicitKey = !empty($data['is_explicit_idempotency_key']) && !empty($data['idempotency_key']);
+        if ($isExplicitKey) {
+            $rawKey = (string) $data['idempotency_key'];
+            $storedIdempotencyKey = strlen($rawKey) <= 64 ? $rawKey : hash('sha256', $rawKey);
+        } else {
+            // Deterministic fallback fingerprint
+            $fingerprintPayload = [
+                'brand_id'          => (int) $brand->id,
+                'draft_id'          => $contentDraft?->id ? (int) $contentDraft->id : 'nodraft',
+                'platforms'         => $normalizedPlatforms,
+                'scheduled_at'      => $scheduledAtUtc->toIso8601String(),
+            ];
+            $storedIdempotencyKey = hash('sha256', json_encode($fingerprintPayload, JSON_UNESCAPED_SLASHES));
+        }
+
+        // 8. Pre-flight idempotency lookup
+        $existing = ScheduledPost::query()
+            ->where('brand_id', $brand->id)
+            ->where('idempotency_key', $storedIdempotencyKey)
+            ->whereNull('deleted_at')
+            ->with(['platforms.socialAccount', 'mediaAssets', 'contentDraft'])
+            ->first();
+
+        if ($existing) {
+            if ($existing->status === 'cancelled') {
+                $existing->update([
+                    'idempotency_key' => substr($storedIdempotencyKey, 0, 40) . ':can:' . $existing->id,
+                ]);
+            } else {
+                if ($isExplicitKey && $existing->request_hash && $existing->request_hash !== $requestHash) {
+                    abort(409, 'The provided Idempotency-Key has already been used with a different request payload.');
+                }
+                $existing->wasRecentlyCreated = false;
+                return $existing;
+            }
+        }
+
+        if (!$isExplicitKey && $contentDraft) {
+            $primaryPlatform = strtolower($platformVersions[0]['platform'] ?? '');
+            $primaryAccount = !empty($platformVersions[0]['social_account_id']) ? (int) $platformVersions[0]['social_account_id'] : null;
+
+            $existingByDraft = ScheduledPost::query()
+                ->where('brand_id', $brand->id)
+                ->where('content_draft_id', $contentDraft->id)
+                ->where('scheduled_at', $scheduledAtUtc)
+                ->whereIn('status', ['scheduled', 'awaiting_approval', 'in_queue'])
+                ->whereNull('deleted_at')
+                ->whereHas('platforms', function ($q) use ($primaryPlatform, $primaryAccount) {
+                    $q->where('platform', $primaryPlatform)
+                      ->when($primaryAccount !== null, fn ($sub) => $sub->where('social_account_id', $primaryAccount));
+                })
+                ->with(['platforms.socialAccount', 'mediaAssets', 'contentDraft'])
+                ->first();
+
+            if ($existingByDraft) {
+                $existingByDraft->wasRecentlyCreated = false;
+                return $existingByDraft;
+            }
+        }
+
+        // 9. Check conflicts
         $firstAccount = $platformVersions[0]['social_account_id'] ?? null;
         $conflictReport = $this->conflictService->check($brand, [
             'scheduled_at'      => $scheduledAtUtc->toIso8601String(),
             'platform'          => $platformVersions[0]['platform'] ?? null,
             'social_account_id' => $firstAccount,
+            'content_draft_id'  => $contentDraft?->id,
         ]);
 
         if ($conflictReport['has_conflicts'] && empty($data['force'])) {
@@ -129,104 +214,121 @@ class ContentSchedulingService
             ]);
         }
 
-        // 7. Approval requirement
-        $requiresApproval = (bool) ($data['requires_approval'] ?? ($brand->autopilotSetting?->requires_approval ?? false));
-        $isApproved = (bool) ($data['is_approved'] ?? false);
-        $status = $requiresApproval && !$isApproved ? 'awaiting_approval' : 'scheduled';
+        try {
+            return DB::transaction(function () use (
+                $user, $brand, $contentDraft, $data, $scheduledAtUtc, $tz, $status,
+                $requiresApproval, $isApproved, $platformVersions, $mediaAssets, $conflictReport,
+                $storedIdempotencyKey, $requestHash
+            ) {
+                $title = $data['title'] ?? ($contentDraft?->title ?: 'Scheduled Post');
+                $caption = $data['caption'] ?? ($contentDraft?->caption ?: null);
+                $body = $data['body'] ?? ($contentDraft?->body ?: null);
+                $hashtags = $data['hashtags'] ?? ($contentDraft?->hashtags ?: []);
 
-        return DB::transaction(function () use (
-            $user, $brand, $contentDraft, $data, $scheduledAtUtc, $tz, $status,
-            $requiresApproval, $isApproved, $platformVersions, $mediaAssets, $conflictReport
-        ) {
-            $title = $data['title'] ?? ($contentDraft?->title ?: 'Scheduled Post');
-            $caption = $data['caption'] ?? ($contentDraft?->caption ?: null);
-            $body = $data['body'] ?? ($contentDraft?->body ?: null);
-            $hashtags = $data['hashtags'] ?? ($contentDraft?->hashtags ?: []);
-
-            $post = ScheduledPost::create([
-                'user_id'             => $user->id,
-                'brand_id'            => $brand->id,
-                'content_draft_id'    => $contentDraft?->id,
-                'title'               => $title,
-                'caption'             => $caption,
-                'body'                => $body,
-                'hashtags'            => $hashtags,
-                'scheduled_at'        => $scheduledAtUtc,
-                'timezone'            => $tz,
-                'status'              => $status,
-                'requires_approval'   => $requiresApproval,
-                'is_approved'         => $isApproved,
-                'approved_by'         => $isApproved ? $user->id : null,
-                'approved_at'         => $isApproved ? now() : null,
-                'autopilot_managed'   => (bool) ($data['autopilot_managed'] ?? false),
-                'autopilot_rule_id'   => $data['autopilot_rule_id'] ?? null,
-                'metadata'            => [
-                    'source'            => $data['source'] ?? 'web_studio',
-                    'conflict_warnings' => $conflictReport['conflicts'] ?? [],
-                ],
-            ]);
-
-            // Save platform variations
-            foreach ($platformVersions as $pv) {
-                ScheduledPostPlatform::create([
-                    'scheduled_post_id'         => $post->id,
-                    'social_account_id'         => $pv['social_account_id'] ?? null,
-                    'platform'                  => strtolower($pv['platform']),
-                    'custom_title'              => $pv['custom_title'] ?? $title,
-                    'custom_caption'            => $pv['custom_caption'] ?? $caption,
-                    'custom_body'               => $pv['custom_body'] ?? $body,
-                    'custom_hashtags'           => $pv['custom_hashtags'] ?? $hashtags,
-                    'scheduled_at'              => isset($pv['scheduled_at']) ? Carbon::parse($pv['scheduled_at'], $tz)->setTimezone('UTC') : $scheduledAtUtc,
-                    'status'                    => $status,
-                    'platform_specific_options' => $pv['platform_specific_options'] ?? null,
+                $post = ScheduledPost::create([
+                    'user_id'             => $user->id,
+                    'brand_id'            => $brand->id,
+                    'content_draft_id'    => $contentDraft?->id,
+                    'title'               => $title,
+                    'caption'             => $caption,
+                    'body'                => $body,
+                    'hashtags'            => $hashtags,
+                    'scheduled_at'        => $scheduledAtUtc,
+                    'timezone'            => $tz,
+                    'status'              => $status,
+                    'requires_approval'   => $requiresApproval,
+                    'is_approved'         => $isApproved,
+                    'approved_by'         => $isApproved ? $user->id : null,
+                    'approved_at'         => $isApproved ? now() : null,
+                    'autopilot_managed'   => (bool) ($data['autopilot_managed'] ?? false),
+                    'autopilot_rule_id'   => $data['autopilot_rule_id'] ?? null,
+                    'metadata'            => [
+                        'source'            => $data['source'] ?? 'web_studio',
+                        'conflict_warnings' => $conflictReport['conflicts'] ?? [],
+                    ],
+                    'idempotency_key'     => $storedIdempotencyKey,
+                    'request_hash'        => $requestHash,
                 ]);
+
+                // Save platform variations
+                foreach ($platformVersions as $pv) {
+                    ScheduledPostPlatform::create([
+                        'scheduled_post_id'         => $post->id,
+                        'social_account_id'         => $pv['social_account_id'] ?? null,
+                        'platform'                  => strtolower($pv['platform']),
+                        'custom_title'              => $pv['custom_title'] ?? $title,
+                        'custom_caption'            => $pv['custom_caption'] ?? $caption,
+                        'custom_body'               => $pv['custom_body'] ?? $body,
+                        'custom_hashtags'           => $pv['custom_hashtags'] ?? $hashtags,
+                        'scheduled_at'              => isset($pv['scheduled_at']) ? Carbon::parse($pv['scheduled_at'], $tz)->setTimezone('UTC') : $scheduledAtUtc,
+                        'status'                    => $status,
+                        'platform_specific_options' => $pv['platform_specific_options'] ?? null,
+                    ]);
+                }
+
+                // Attach media
+                foreach ($mediaAssets as $idx => $asset) {
+                    ScheduledPostMedia::create([
+                        'scheduled_post_id' => $post->id,
+                        'media_asset_id'    => $asset->id,
+                        'order'             => $idx,
+                        'platform_variant'  => $asset->platform,
+                    ]);
+                }
+
+                // Update content draft
+                if ($contentDraft) {
+                    $contentDraft->update([
+                        'scheduled_for' => $scheduledAtUtc,
+                        'status'        => 'scheduled',
+                    ]);
+                }
+
+                // Sync with BrandPost for backward compatibility with Phase 4 calendar
+                BrandPost::create([
+                    'user_id'          => $user->id,
+                    'brand_id'         => $brand->id,
+                    'content_draft_id' => $contentDraft?->id,
+                    'provider'         => 'internal',
+                    'platform'         => strtolower($platformVersions[0]['platform'] ?? 'linkedin'),
+                    'status'           => 'scheduled',
+                    'scheduled_for'    => $scheduledAtUtc,
+                    'content'          => $caption ?: ($body ?: $title),
+                    'metadata'         => [
+                        'scheduled_post_id' => $post->id,
+                        'source'            => 'phase8_scheduler',
+                    ],
+                ]);
+
+                // Dispatch notification
+                $formattedTime = $scheduledAtUtc->copy()->setTimezone($tz)->format('M d, Y \a\t g:i A');
+                $user->notify(new DashboardEventNotification(
+                    title: "Post Scheduled",
+                    description: "Your post '{$title}' has been scheduled for {$formattedTime} ({$tz}).",
+                    actionUrl: "/brands/{$brand->id}/scheduling/{$post->id}",
+                    brandId: $brand->id,
+                ));
+
+                $post->wasRecentlyCreated = true;
+                return $post->load(['platforms.socialAccount', 'mediaAssets', 'contentDraft']);
+            });
+        } catch (\Illuminate\Database\UniqueConstraintViolationException $e) {
+            $winner = ScheduledPost::query()
+                ->where('brand_id', $brand->id)
+                ->where('idempotency_key', $storedIdempotencyKey)
+                ->with(['platforms.socialAccount', 'mediaAssets', 'contentDraft'])
+                ->first();
+
+            if ($winner) {
+                if ($isExplicitKey && $winner->request_hash && $winner->request_hash !== $requestHash) {
+                    abort(409, 'The provided Idempotency-Key has already been used with a different request payload.');
+                }
+                $winner->wasRecentlyCreated = false;
+                return $winner;
             }
 
-            // Attach media
-            foreach ($mediaAssets as $idx => $asset) {
-                ScheduledPostMedia::create([
-                    'scheduled_post_id' => $post->id,
-                    'media_asset_id'    => $asset->id,
-                    'order'             => $idx,
-                    'platform_variant'  => $asset->platform,
-                ]);
-            }
-
-            // Update content draft
-            if ($contentDraft) {
-                $contentDraft->update([
-                    'scheduled_for' => $scheduledAtUtc,
-                    'status'        => 'scheduled',
-                ]);
-            }
-
-            // Sync with BrandPost for backward compatibility with Phase 4 calendar
-            BrandPost::create([
-                'user_id'          => $user->id,
-                'brand_id'         => $brand->id,
-                'content_draft_id' => $contentDraft?->id,
-                'provider'         => 'internal',
-                'platform'         => strtolower($platformVersions[0]['platform'] ?? 'linkedin'),
-                'status'           => 'scheduled',
-                'scheduled_for'    => $scheduledAtUtc,
-                'content'          => $caption ?: ($body ?: $title),
-                'metadata'         => [
-                    'scheduled_post_id' => $post->id,
-                    'source'            => 'phase8_scheduler',
-                ],
-            ]);
-
-            // Dispatch notification
-            $formattedTime = $scheduledAtUtc->copy()->setTimezone($tz)->format('M d, Y \a\t g:i A');
-            $user->notify(new DashboardEventNotification(
-                title: "Post Scheduled",
-                description: "Your post '{$title}' has been scheduled for {$formattedTime} ({$tz}).",
-                actionUrl: "/brands/{$brand->id}/scheduling/{$post->id}",
-                brandId: $brand->id,
-            ));
-
-            return $post->load(['platforms.socialAccount', 'mediaAssets', 'contentDraft']);
-        });
+            throw $e;
+        }
     }
 
     /**
@@ -288,9 +390,14 @@ class ContentSchedulingService
     public function cancelScheduledPost(ScheduledPost $post, ?string $reason = null): ScheduledPost
     {
         return DB::transaction(function () use ($post, $reason) {
+            $cancelledKey = $post->idempotency_key
+                ? substr($post->idempotency_key, 0, 40) . ':can:' . $post->id
+                : null;
+
             $post->update([
                 'status'              => 'cancelled',
                 'cancellation_reason' => $reason ?: 'Cancelled by user.',
+                'idempotency_key'     => $cancelledKey,
             ]);
 
             $post->platforms()->update(['status' => 'cancelled']);
