@@ -35,16 +35,26 @@ class TrendIntelligenceApiTest extends TestCase
             'geographic_market' => 'Nairobi',
             'sources' => ['rss'],
         ])->assertAccepted()
-            ->assertJsonPath('data.status', 'queued');
+            ->assertJsonPath('data.status', 'queued')
+            ->assertJsonPath('data.brand_id', $brand->id)
+            ->assertJsonPath('message', 'Trend research queued.');
 
         $jobId = $response->json('data.id');
-        Queue::assertPushed(RunTrendResearch::class, fn (RunTrendResearch $job): bool => $job->researchJobId === $jobId);
+        Queue::assertNotPushed(RunTrendResearch::class);
+        $this->assertDatabaseHas('trend_research_jobs', [
+            'id' => $jobId,
+            'brand_id' => $brand->id,
+            'user_id' => $user->id,
+            'status' => 'queued',
+        ]);
 
         $duplicate = $this->postJson("/api/v1/brands/{$brand->id}/trends/research", [
             'sources' => ['rss'],
             'geographic_market' => 'Nairobi',
             'days' => 7,
-        ])->assertOk()->assertJsonPath('data.id', $jobId);
+        ])->assertOk()
+            ->assertJsonPath('data.id', $jobId)
+            ->assertJsonPath('message', 'Matching trend research is already active.');
 
         $this->assertSame(1, TrendResearchJob::query()->count());
         $this->assertSame('queued', $duplicate->json('data.status'));
