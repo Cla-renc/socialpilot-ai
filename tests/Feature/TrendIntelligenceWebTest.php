@@ -52,7 +52,7 @@ class TrendIntelligenceWebTest extends TestCase
                 'geographic_market' => 'Kenya',
             ])
             ->assertRedirect(route('brands.trends.index', $brand));
-        Queue::assertPushed(RunTrendResearch::class);
+        Queue::assertNotPushed(RunTrendResearch::class);
         $this->assertDatabaseHas('trend_research_jobs', [
             'brand_id' => $brand->id,
             'status' => 'queued',

@@ -27,9 +27,25 @@ class TrendResearchService
 
         $force = (bool) ($filters['force'] ?? false);
         $dedupWindow = max(0, (int) config('services.trends.dedup_window_seconds', 300));
+        $scheduleWindow = isset($filters['schedule_window']) ? trim((string) $filters['schedule_window']) : '';
+        $trigger = isset($filters['trigger']) ? trim((string) $filters['trigger']) : '';
 
-        $record = DB::transaction(function () use ($brand, $user, $criteria, $criteriaHash, $force, $dedupWindow): array {
+        $record = DB::transaction(function () use ($brand, $user, $criteria, $criteriaHash, $force, $dedupWindow, $scheduleWindow, $trigger): array {
             Brand::query()->whereKey($brand->id)->lockForUpdate()->firstOrFail();
+
+            if ($scheduleWindow !== '') {
+                $existingWindowJob = TrendResearchRecord::query()
+                    ->where('brand_id', $brand->id)
+                    ->where('filters->schedule_window', $scheduleWindow)
+                    ->lockForUpdate()
+                    ->latest('id')
+                    ->first();
+
+                if ($existingWindowJob) {
+                    return [$existingWindowJob, false];
+                }
+            }
+
             $active = TrendResearchRecord::query()
                 ->where('brand_id', $brand->id)
                 ->where('criteria_hash', $criteriaHash)
@@ -74,30 +90,30 @@ class TrendResearchService
                 }
             }
 
+            $storedFilters = $criteria;
+            if ($scheduleWindow !== '') {
+                $storedFilters['schedule_window'] = $scheduleWindow;
+                $storedFilters['trigger'] = $trigger !== '' ? $trigger : 'schedule';
+            }
+
             $record = $brand->trendResearchJobs()->create([
                 'user_id' => $user->id,
                 'status' => 'queued',
                 'criteria_hash' => $criteriaHash,
-                'filters' => $criteria,
+                'filters' => $storedFilters,
             ]);
 
             return [$record, true];
         });
 
         [$record, $created] = $record;
-        if ($created) {
-            if ($sync) {
-                try {
-                    $job = new RunTrendResearch($record->id);
-                    $job->handle();
-                } catch (\Throwable $e) {
-                    $job = new RunTrendResearch($record->id);
-                    $job->failed($e);
-                }
-            } else {
-                RunTrendResearch::dispatch($record->id)
-                    ->onConnection('database')
-                    ->afterCommit();
+        if ($created && $sync) {
+            try {
+                $job = new RunTrendResearch($record->id);
+                $job->handle();
+            } catch (\Throwable $e) {
+                $job = new RunTrendResearch($record->id);
+                $job->failed($e);
             }
         }
 

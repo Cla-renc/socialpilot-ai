@@ -8,12 +8,15 @@ use App\Models\TrendingTopic;
 use App\Models\TrendRecommendation;
 use App\Models\TrendResearchJob;
 use App\Models\User;
+use App\Services\MonotonicClock;
 use App\Services\TrendResearchProcessor;
+use App\Services\TrendResearchService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
@@ -389,11 +392,12 @@ class TrendResearchExecutionTest extends TestCase
 
         Artisan::shouldReceive('call')
             ->once()
-            ->with('schedule:run', [], Mockery::any())
+            ->with('trends:schedule', [], Mockery::any())
             ->andReturn(0);
         Artisan::shouldReceive('call')
             ->once()
             ->with('queue:work', [
+                '--queue' => 'default',
                 '--stop-when-empty' => true,
                 '--max-jobs' => 10,
                 '--max-time' => 15,
@@ -514,5 +518,224 @@ class TrendResearchExecutionTest extends TestCase
 
         $this->assertSame(1, (int) $job->fresh()->attempts);
         $this->assertSame(1, TrendingTopic::query()->where('research_job_id', $job->id)->count());
+    }
+
+    public function test_process_pending_stops_claiming_when_insufficient_budget_remains(): void
+    {
+        $this->fakeSuccessEngine();
+
+        $user = User::factory()->create();
+        $brand = Brand::factory()->for($user)->create();
+        $job = TrendResearchJob::query()->create([
+            'user_id' => $user->id,
+            'brand_id' => $brand->id,
+            'status' => 'queued',
+            'criteria_hash' => hash('sha256', 'insufficient-budget'),
+            'filters' => ['days' => 30, 'sources' => ['google_trends']],
+        ]);
+
+        // maxSeconds=4 is below the 5-second minimum claim threshold
+        $summary = app(TrendResearchProcessor::class)->processPending(maxJobs: 1, maxSeconds: 4);
+
+        $this->assertSame(0, $summary['processed']);
+        $this->assertSame('queued', $job->fresh()->status);
+    }
+
+    public function test_internal_ops_cycle_bounds_provider_timeout_and_marks_timed_out_job_failed(): void
+    {
+        $clock = new class extends MonotonicClock {
+            public float $now = 1000.0;
+            public function nowSeconds(): float
+            {
+                return $this->now;
+            }
+        };
+        $this->app->instance(MonotonicClock::class, $clock);
+
+        // Advance clock by 30s during trends:schedule -> remaining researchBudget = 42 - 30 - 2 = 10s
+        Artisan::shouldReceive('call')
+            ->once()
+            ->with('trends:schedule', [], Mockery::any())
+            ->andReturnUsing(function () use ($clock) {
+                $clock->now += 30.0;
+                return 0;
+            });
+        Artisan::shouldReceive('call')
+            ->zeroOrMoreTimes()
+            ->with('queue:work', Mockery::any(), Mockery::any())
+            ->andReturn(0);
+
+        $capturedTimeout = null;
+        Http::fake([
+            'http://trend-engine:8080/internal/v1/research' => function ($request, array $options = []) use (&$capturedTimeout) {
+                $capturedTimeout = $options['timeout'] ?? null;
+                throw new ConnectionException('cURL error 28: Operation timed out after 10000 milliseconds with Bearer secret-abc');
+            },
+        ]);
+
+        $user = User::factory()->create();
+        $brand = Brand::factory()->for($user)->create();
+        $job = TrendResearchJob::query()->create([
+            'user_id' => $user->id,
+            'brand_id' => $brand->id,
+            'status' => 'queued',
+            'criteria_hash' => hash('sha256', 'timeout-bounded'),
+            'filters' => ['days' => 30, 'sources' => ['google_trends']],
+        ]);
+
+        $response = $this->postJson('/api/internal/ops/cycle', [], [
+            'Authorization' => 'Bearer test-ops-secret-12345',
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('status', 'success')
+            ->assertJsonPath('trend_research.processed', 1)
+            ->assertJsonPath('trend_research.failed', 1)
+            ->assertJsonPath('trend_research.completed', 0);
+
+        $this->assertNotNull($capturedTimeout);
+        $this->assertLessThanOrEqual(10, $capturedTimeout);
+        $this->assertGreaterThanOrEqual(5, $capturedTimeout);
+
+        $fresh = $job->fresh();
+        $this->assertSame('failed', $fresh->status);
+        $this->assertSame('timed_out', $fresh->result_state);
+        $this->assertNull($fresh->lease_expires_at);
+        $this->assertStringNotContainsString('secret-abc', (string) $fresh->error_message);
+    }
+
+    public function test_internal_ops_cycle_skips_research_and_queue_work_when_monotonic_budget_is_exhausted(): void
+    {
+        $clock = new class extends MonotonicClock {
+            public float $now = 2000.0;
+            public function nowSeconds(): float
+            {
+                return $this->now;
+            }
+        };
+        $this->app->instance(MonotonicClock::class, $clock);
+
+        $processor = Mockery::mock(TrendResearchProcessor::class);
+        $processor->shouldNotReceive('processPending');
+        $this->app->instance(TrendResearchProcessor::class, $processor);
+
+        Artisan::shouldReceive('call')
+            ->once()
+            ->with('trends:schedule', [], Mockery::any())
+            ->andReturnUsing(function () use ($clock) {
+                // Consume 41s of the 42s cycle budget
+                $clock->now += 41.0;
+                return 0;
+            });
+
+        Artisan::shouldNotReceive('call')->with('queue:work', Mockery::any(), Mockery::any());
+
+        $this->postJson('/api/internal/ops/cycle', [], [
+            'Authorization' => 'Bearer test-ops-secret-12345',
+        ])->assertOk()
+            ->assertJsonPath('status', 'success')
+            ->assertJsonPath('trend_research.processed', 0);
+    }
+
+    public function test_queue_work_cannot_bypass_max_jobs_cap_for_second_queued_research_job(): void
+    {
+        $this->fakeSuccessEngine();
+        Config::set('queue.default', 'database');
+
+        $user = User::factory()->create();
+        $brand = Brand::factory()->for($user)->create();
+
+        // Dispatch two async jobs via TrendResearchService (pushes to trend-research queue)
+        [$job1] = app(TrendResearchService::class)->start($brand, $user, [
+            'days' => 30,
+            'sources' => ['google_trends'],
+        ]);
+        [$job2] = app(TrendResearchService::class)->start($brand, $user, [
+            'days' => 14,
+            'sources' => ['google_trends'],
+        ]);
+
+        $response = $this->postJson('/api/internal/ops/cycle', [], [
+            'Authorization' => 'Bearer test-ops-secret-12345',
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('trend_research.processed', 1);
+
+        $this->assertSame('completed', $job1->fresh()->status);
+        $this->assertSame('queued', $job2->fresh()->status);
+    }
+
+    public function test_scheduled_command_failure_returns_sanitized_500_and_releases_cycle_lock(): void
+    {
+        Artisan::shouldReceive('call')
+            ->once()
+            ->with('trends:schedule', [], Mockery::any())
+            ->andThrow(new RuntimeException('Schedule failed with Bearer TOP_SECRET_TOKEN'));
+
+        $this->postJson('/api/internal/ops/cycle', [], [
+            'Authorization' => 'Bearer test-ops-secret-12345',
+        ])->assertStatus(500)
+            ->assertJsonPath('status', 'error')
+            ->assertJsonPath('message', 'Operational cycle failed due to an internal error.');
+
+        $reacquired = Cache::lock('internal_ops_cycle_lock', 60);
+        $this->assertTrue($reacquired->get());
+        $reacquired->release();
+    }
+
+    public function test_async_research_creation_persists_record_without_stranding_laravel_jobs_or_deleting_existing(): void
+    {
+        Config::set('queue.default', 'database');
+
+        // Pre-existing unrelated queued job must not be touched or deleted
+        DB::table('jobs')->insert([
+            'queue' => 'default',
+            'payload' => json_encode(['displayName' => 'App\\Jobs\\SendUpcomingPostReminderJob']),
+            'attempts' => 0,
+            'reserved_at' => null,
+            'available_at' => now()->timestamp,
+            'created_at' => now()->timestamp,
+        ]);
+
+        $user = User::factory()->create();
+        $brand = Brand::factory()->for($user)->create();
+
+        [$record, $created] = app(TrendResearchService::class)->start($brand, $user, [
+            'days' => 30,
+            'sources' => ['google_trends'],
+        ]);
+
+        $this->assertTrue($created);
+        $this->assertSame('queued', $record->status);
+        $this->assertSame(0, DB::table('jobs')->where('queue', 'trend-research')->count());
+        $this->assertSame(1, DB::table('jobs')->where('queue', 'default')->count());
+    }
+
+    public function test_internal_ops_cycle_invokes_trends_schedule_and_never_unrestricted_schedule_run(): void
+    {
+        Artisan::shouldReceive('call')
+            ->once()
+            ->with('trends:schedule', [], Mockery::any())
+            ->andReturn(0);
+        Artisan::shouldReceive('call')
+            ->once()
+            ->with('queue:work', [
+                '--queue' => 'default',
+                '--stop-when-empty' => true,
+                '--max-jobs' => 10,
+                '--max-time' => 15,
+                '--tries' => 3,
+            ], Mockery::any())
+            ->andReturn(0);
+
+        Artisan::shouldNotReceive('call')->with('schedule:run', Mockery::any(), Mockery::any());
+        Artisan::shouldNotReceive('call')->with('db:backup', Mockery::any(), Mockery::any());
+        Artisan::shouldNotReceive('call')->with('analytics:collect', Mockery::any(), Mockery::any());
+
+        $this->postJson('/api/internal/ops/cycle', [], [
+            'Authorization' => 'Bearer test-ops-secret-12345',
+        ])->assertOk()
+            ->assertJsonPath('status', 'success');
     }
 }

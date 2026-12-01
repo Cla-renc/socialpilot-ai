@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Services\MonotonicClock;
 use App\Services\TrendResearchProcessor;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -16,7 +17,7 @@ class InternalOpsController extends Controller
     /**
      * Execute a bounded operations cycle: run scheduler checks and process a bounded queue batch.
      */
-    public function cycle(Request $request, TrendResearchProcessor $trendProcessor): JsonResponse
+    public function cycle(Request $request, TrendResearchProcessor $trendProcessor, MonotonicClock $clock): JsonResponse
     {
         // 1. Timing-safe authentication
         $configuredSecret = (string) config('services.ops.cron_secret', env('INTERNAL_CRON_SECRET', ''));
@@ -54,29 +55,56 @@ class InternalOpsController extends Controller
             ], 429);
         }
 
-        $startTime = microtime(true);
+        $startTime = $clock->nowSeconds();
+        $cycleBudgetSeconds = max(15, min(50, (int) config('services.trends.cycle_budget_seconds', 42)));
         $scheduleOutput = new BufferedOutput();
         $queueOutput = new BufferedOutput();
         $scheduleExitCode = null;
         $queueExitCode = null;
 
         try {
-            // 3. Phase 1: Execute Scheduler (bounded run)
-            $scheduleExitCode = Artisan::call('schedule:run', [], $scheduleOutput);
+            // 3. Phase 1: Execute bounded research scheduling only (never unrestricted schedule:run)
+            $remainingBeforeSchedule = $cycleBudgetSeconds - ($clock->nowSeconds() - $startTime);
+            if ($remainingBeforeSchedule >= 5) {
+                $scheduleExitCode = Artisan::call('trends:schedule', [], $scheduleOutput);
+            } else {
+                $scheduleExitCode = 0;
+            }
 
             // 4. Phase 2: Execute Bounded Trend Research Processing (with stale recovery)
-            $trendResearchSummary = $trendProcessor->processPending(maxJobs: 1, maxSeconds: 18);
+            $elapsedAfterSchedule = $clock->nowSeconds() - $startTime;
+            $researchBudget = min(18, max(0, (int) floor($cycleBudgetSeconds - $elapsedAfterSchedule - 2)));
+            if ($researchBudget >= 5) {
+                $trendResearchSummary = $trendProcessor->processPending(maxJobs: 1, maxSeconds: $researchBudget);
+            } else {
+                $trendResearchSummary = [
+                    'processed' => 0,
+                    'completed' => 0,
+                    'partial' => 0,
+                    'failed' => 0,
+                    'stale_recovered' => 0,
+                    'stale_failed' => 0,
+                    'duration_seconds' => 0.0,
+                    'jobs' => [],
+                ];
+            }
 
-            // 5. Phase 3: Execute Bounded Queue Worker
-            // Strict boundaries: stop when empty, at most 10 jobs, at most 15 seconds runtime
-            $queueExitCode = Artisan::call('queue:work', [
-                '--stop-when-empty' => true,
-                '--max-jobs' => 10,
-                '--max-time' => 15,
-                '--tries' => 3,
-            ], $queueOutput);
+            // 5. Phase 3: Execute Bounded Queue Worker on 'default' queue only (never trend-research)
+            $elapsedAfterResearch = $clock->nowSeconds() - $startTime;
+            $queueBudget = min(15, max(0, (int) floor($cycleBudgetSeconds - $elapsedAfterResearch)));
+            if ($queueBudget >= 2) {
+                $queueExitCode = Artisan::call('queue:work', [
+                    '--queue' => 'default',
+                    '--stop-when-empty' => true,
+                    '--max-jobs' => 10,
+                    '--max-time' => $queueBudget,
+                    '--tries' => 3,
+                ], $queueOutput);
+            } else {
+                $queueExitCode = 0;
+            }
 
-            $duration = round(microtime(true) - $startTime, 3);
+            $duration = round($clock->nowSeconds() - $startTime, 3);
             $memoryPeakMb = round(memory_get_peak_usage(true) / 1024 / 1024, 2);
 
             $responsePayload = [

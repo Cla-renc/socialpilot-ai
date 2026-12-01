@@ -193,7 +193,8 @@ class TrendResearchProcessor
         int $leaseSeconds = self::DEFAULT_LEASE_SECONDS,
         int $maxAttempts = self::DEFAULT_MAX_ATTEMPTS,
     ): array {
-        $startedAt = microtime(true);
+        $clock = app(MonotonicClock::class);
+        $startedAt = $clock->nowSeconds();
         $stale = $this->recoverStaleJobs($leaseSeconds, $maxAttempts);
 
         $processed = 0;
@@ -203,7 +204,8 @@ class TrendResearchProcessor
         $jobReports = [];
 
         for ($i = 0; $i < $maxJobs; $i++) {
-            if ((microtime(true) - $startedAt) >= $maxSeconds) {
+            $remainingSeconds = $maxSeconds - ($clock->nowSeconds() - $startedAt);
+            if ($remainingSeconds < 5) {
                 break;
             }
 
@@ -212,7 +214,8 @@ class TrendResearchProcessor
                 break;
             }
 
-            $this->executeClaimed($claimed);
+            $httpTimeoutSeconds = max(5, (int) floor($remainingSeconds));
+            $this->executeClaimed($claimed, $httpTimeoutSeconds);
             $final = $claimed->fresh() ?? $claimed;
             $processed++;
 
@@ -240,17 +243,17 @@ class TrendResearchProcessor
             'failed' => $failed,
             'stale_recovered' => $stale['requeued'],
             'stale_failed' => $stale['failed'],
-            'duration_seconds' => round(microtime(true) - $startedAt, 3),
+            'duration_seconds' => round($clock->nowSeconds() - $startedAt, 3),
             'jobs' => $jobReports,
         ];
     }
 
-    public function executeClaimed(TrendResearchJob $claimed): void
+    public function executeClaimed(TrendResearchJob $claimed, ?int $httpTimeoutSeconds = null): void
     {
         $job = new RunTrendResearch($claimed->id);
 
         try {
-            $job->executeClaimed($claimed);
+            $job->executeClaimed($claimed, $httpTimeoutSeconds);
         } catch (Throwable $exception) {
             $job->failed($exception);
         }

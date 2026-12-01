@@ -54,7 +54,7 @@ class RunTrendResearch implements ShouldQueue
      *
      * @throws ConnectionException|RequestException
      */
-    public function executeClaimed(TrendResearchRecord $research): void
+    public function executeClaimed(TrendResearchRecord $research, ?int $httpTimeoutSeconds = null): void
     {
         $research->loadMissing(['brand.settings']);
         $engineUrl = trim((string) (config('services.trends.engine_url') ?: config('services.ai.engine_url', 'http://127.0.0.1:8080')));
@@ -63,6 +63,8 @@ class RunTrendResearch implements ShouldQueue
         if ($engineUrl === '' || $internalToken === '') {
             throw new RuntimeException('Trend research engine is not configured.');
         }
+
+        $effectiveHttpTimeout = max(5, min(45, $httpTimeoutSeconds ?? 45));
 
         $research->update([
             'last_heartbeat_at' => now(),
@@ -73,7 +75,7 @@ class RunTrendResearch implements ShouldQueue
         $response = Http::acceptJson()
             ->withToken($internalToken)
             ->connectTimeout(5)
-            ->timeout(60)
+            ->timeout($effectiveHttpTimeout)
             ->post(rtrim($engineUrl, '/').'/internal/v1/research', [
                 'research_id' => $research->id,
                 'brand'       => [

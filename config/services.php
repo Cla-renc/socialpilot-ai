@@ -94,6 +94,8 @@ return [
         'google_trends_api_key' => env('GOOGLE_TRENDS_API_KEY'),
         'dedup_window_seconds' => (int) env('TREND_RESEARCH_DEDUP_WINDOW_SECONDS', 300),
         'min_relevance_score' => (int) env('TREND_MIN_RELEVANCE_SCORE', 25),
+        'schedule_grace_minutes' => (int) env('TREND_SCHEDULE_GRACE_MINUTES', 120),
+        'cycle_budget_seconds' => (int) env('INTERNAL_OPS_CYCLE_BUDGET_SECONDS', 42),
     ],
 
     'social' => [
