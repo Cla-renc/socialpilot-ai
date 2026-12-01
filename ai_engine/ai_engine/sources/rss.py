@@ -75,15 +75,18 @@ def parse_feed(content: bytes, source_url: str, source_name: str) -> list[dict[s
         summary = re.sub(r"<[^>]*>", " ", summary)
         summary = " ".join(summary.split())[:1200]
         published = _text(item, "pubdate", "published", "updated", "date")
+        item_id = _text(item, "guid", "id") or None
         results.append({
             "source_key": "rss",
             "source_name": channel_name,
+            "source_item_id": item_id,
             "title": title[:500],
             "url": link,
             "published_at": _date(published),
             "summary": summary or None,
             "evidence": summary or title,
             "metrics": {},
+            "metric_units": {},
         })
     return results
 
@@ -101,6 +104,7 @@ class RssConnector:
         self.feed_urls = [url for url in feed_urls if validate_feed_url(url)]
         self.client_factory = client_factory
         self.timeout_seconds = timeout_seconds
+        self.last_feed_outcomes: list[dict[str, Any]] = []
 
     async def search(self, queries: list[str], days: int, market: str | None = None) -> list[dict[str, Any]]:
         items, _, _ = await self.discover(queries, days, market)
@@ -112,6 +116,7 @@ class RssConnector:
         results: list[dict[str, Any]] = []
         successful_feeds = 0
         errors: list[str] = []
+        self.last_feed_outcomes = []
         async with self.client_factory(
             timeout=self.timeout_seconds,
             follow_redirects=False,
@@ -132,15 +137,28 @@ class RssConnector:
                                 raise ValueError("RSS feed exceeded the 2 MB response limit.")
                             chunks.append(chunk)
                         feed_results = parse_feed(b"".join(chunks), url, urlparse(url).hostname or "RSS feed")
+                        recent_feed_results = [
+                            item for item in feed_results
+                            if item["published_at"] is None or item["published_at"].timestamp() >= cutoff
+                        ]
                         successful_feeds += 1
-                        results.extend(feed_results)
+                        results.extend(recent_feed_results)
+                        self.last_feed_outcomes.append({
+                            "url": url,
+                            "status": "succeeded" if recent_feed_results else "succeeded_empty",
+                            "result_count": len(recent_feed_results),
+                        })
                 except httpx.HTTPStatusError as error:
-                    errors.append(f"An RSS feed returned HTTP {error.response.status_code}.")
+                    msg = f"An RSS feed returned HTTP {error.response.status_code}."
+                    errors.append(msg)
+                    self.last_feed_outcomes.append({"url": url, "status": "failed", "result_count": 0, "error": msg})
+                except httpx.TimeoutException:
+                    msg = "An RSS feed request timed out."
+                    errors.append(msg)
+                    self.last_feed_outcomes.append({"url": url, "status": "timed_out", "result_count": 0, "error": msg})
                 except (httpx.HTTPError, ET.ParseError, ValueError):
-                    errors.append("An RSS feed could not be fetched or parsed.")
+                    msg = "An RSS feed could not be fetched or parsed."
+                    errors.append(msg)
+                    self.last_feed_outcomes.append({"url": url, "status": "failed", "result_count": 0, "error": msg})
                     continue
-        recent_results = [
-            item for item in results
-            if item["published_at"] is None or item["published_at"].timestamp() >= cutoff
-        ]
-        return recent_results, successful_feeds, errors
+        return results, successful_feeds, errors

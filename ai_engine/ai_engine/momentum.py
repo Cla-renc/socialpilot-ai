@@ -17,6 +17,25 @@ MOMENTUM_TYPES = {
     "time_sensitive",
 }
 
+LIFECYCLE_STATES = {
+    "emerging",
+    "growing",
+    "stable",
+    "declining",
+    "expired",
+    "insufficient_history",
+}
+
+# Minimum evidence requirements for each lifecycle classification (documented contract)
+LIFECYCLE_MINIMUM_EVIDENCE: dict[str, str] = {
+    "insufficient_history": "Fewer than 2 comparable observation periods (only 1 observation available).",
+    "emerging": "At least 2 comparable observations within <= 3.0 days with sustained or increasing citations.",
+    "growing": "At least 2 comparable observations spanning >= 2.0 days with >= 20% citation increase.",
+    "stable": "At least 3 comparable observations spanning >= 7.0 days with steady citation volume.",
+    "declining": "At least 2 comparable observations with >= 30% citation drop from historical peak.",
+    "expired": "At least 2 comparable observations where latest observation is > 30.0 days old.",
+}
+
 
 def _parse_ts(value: Any) -> datetime | None:
     if isinstance(value, datetime):
@@ -167,3 +186,70 @@ def calculate_momentum(
         "established" if len(matching_past) >= 2 else "emerging",
         f"Observed {len(matching_past) + 1} times across {span_days:.1f} days with steady presence.",
     )
+
+
+def calculate_lifecycle(
+    title: str,
+    current_researched_at: datetime,
+    current_sources: list[dict[str, Any]],
+    historical_observations: list[dict[str, Any]],
+) -> tuple[str, str]:
+    """Classify trend lifecycle into: emerging, growing, stable, declining, expired, or insufficient_history.
+
+    Never infers momentum from a single observation. Uses actual timestamps and comparable observations.
+    """
+    normalized = normalize_title(title)
+    target_tokens = tokens(normalized)
+
+    matching_past: list[dict[str, Any]] = []
+    for obs in historical_observations:
+        obs_title = obs.get("title") or obs.get("normalized_title") or ""
+        obs_norm = normalize_title(obs_title)
+        obs_tokens = tokens(obs_norm)
+        if obs_norm == normalized or (
+            target_tokens and len(target_tokens & obs_tokens) / max(len(target_tokens), 1) >= 0.7
+        ):
+            ts = _parse_ts(obs.get("researched_at") or obs.get("created_at"))
+            if ts and ts < current_researched_at:
+                matching_past.append({**obs, "_ts": ts})
+
+    if not matching_past:
+        return (
+            "insufficient_history",
+            "Insufficient historical evidence (requires at least 2 comparable observation periods).",
+        )
+
+    matching_past.sort(key=lambda x: x["_ts"])
+    latest_past_ts = matching_past[-1]["_ts"]
+    gap_from_last_days = (current_researched_at - latest_past_ts).total_seconds() / 86400.0
+
+    # Check expired: latest comparable source publication or observation is > 30 days stale
+    pub_dates = [
+        _parse_ts(s.get("published_at"))
+        for s in current_sources
+        if _parse_ts(s.get("published_at")) is not None
+    ]
+    if pub_dates:
+        newest_pub_age_days = (current_researched_at - max(pub_dates)).total_seconds() / 86400.0
+        if newest_pub_age_days > 30.0 and gap_from_last_days > 30.0:
+            return (
+                "expired",
+                f"Latest source publication is {newest_pub_age_days:.0f} days old and prior observation was {gap_from_last_days:.0f} days ago.",
+            )
+
+    momentum, evidence = calculate_momentum(
+        title=title,
+        current_researched_at=current_researched_at,
+        current_sources=current_sources,
+        historical_observations=historical_observations,
+    )
+
+    if momentum is None:
+        return "insufficient_history", evidence or LIFECYCLE_MINIMUM_EVIDENCE["insufficient_history"]
+    if momentum in ("established", "evergreen"):
+        return "stable", evidence or ""
+    if momentum == "time_sensitive":
+        return "emerging", evidence or ""
+    if momentum in LIFECYCLE_STATES:
+        return momentum, evidence or ""
+    return "stable", evidence or ""

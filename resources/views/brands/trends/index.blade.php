@@ -92,6 +92,7 @@
             'High relevance (75+)' => $metrics['high_relevance'],
             'Emerging / growing' => $metrics['emerging'],
             'Research running' => $metrics['running'],
+            'Research queued' => $metrics['queued'] ?? 0,
         ] as $label => $value)
             <article class="card stat-card">
                 <span class="label">{{ $label }}</span>
@@ -148,6 +149,15 @@
                     $limitationMessage = !empty($latestSourceStatus['message'])
                         ? $latestSourceStatus['message']
                         : null;
+                    $statusLabel = match ($source['connection_status']) {
+                        'ready' => $source['last_successful_research_at'] ? 'Live · Succeeded' : 'Ready (not yet queried)',
+                        'configuration_required' => 'Configuration required',
+                        'authorization_required' => 'Authorization required',
+                        'restricted' => 'Restricted access',
+                        'unsupported', 'not_implemented' => 'Unsupported',
+                        'error' => 'Failed',
+                        default => \Illuminate\Support\Str::headline($source['connection_status']),
+                    };
                 @endphp
                 <div class="line-item">
                     <div>
@@ -155,34 +165,50 @@
                         <div class="muted">
                             @if ($source['last_successful_research_at'])
                                 Last successful research {{ \Illuminate\Support\Carbon::parse($source['last_successful_research_at'])->diffForHumans() }}
-                            @elseif ($source['connection_status'] === 'not_implemented')
-                                This connector is not implemented.
+                            @elseif ($source['connection_status'] === 'restricted')
+                                Platform policy or pricing restriction active ($0 policy).
+                            @elseif ($source['connection_status'] === 'authorization_required')
+                                Requires connected account authorization.
+                            @elseif ($source['connection_status'] === 'configuration_required')
+                                Awaiting required configuration.
+                            @elseif (in_array($source['connection_status'], ['unsupported', 'not_implemented'], true))
+                                This connector is unsupported.
                             @else
-                                No successful source request recorded.
+                                Configured and ready; no successful request recorded yet.
+                            @endif
+                        </div>
+                        <div class="muted" style="font-size:0.82rem;">
+                            Config: {{ \Illuminate\Support\Str::headline($source['configuration_status'] ?? 'unknown') }}
+                            · Auth: {{ \Illuminate\Support\Str::headline($source['authorization_status'] ?? 'unknown') }}
+                            @if ($latestSourceStatus)
+                                · Last run: {{ \Illuminate\Support\Str::headline($latestSourceStatus['status'] ?? 'unknown') }}
+                                ({{ (int) ($latestSourceStatus['result_count'] ?? 0) }} results{{ isset($latestSourceStatus['duration_ms']) ? ', '.round((float) $latestSourceStatus['duration_ms']).'ms' : '' }}{{ !empty($latestSourceStatus['live_or_mocked']) && $latestSourceStatus['live_or_mocked'] !== 'not_applicable' ? ', '.$latestSourceStatus['live_or_mocked'] : '' }})
                             @endif
                         </div>
                         @if ($source['last_error'])
-                            <div class="muted">{{ $source['last_error'] }}</div>
+                            <div class="muted" style="color:#b91c1c;">{{ $source['last_error'] }}</div>
                         @endif
-                        @if ($limitationMessage)
+                        @if ($limitationMessage && $limitationMessage !== $source['last_error'])
                             <div class="muted" style="margin-top:0.25rem;">
                                 <strong>Notice:</strong> {{ $limitationMessage }}
                             </div>
+                        @elseif (! empty($source['limitations']) && $source['connection_status'] !== 'ready')
+                            <div class="muted" style="margin-top:0.25rem;">{{ $source['limitations'] }}</div>
                         @endif
                     </div>
-                    <span class="badge {{ $source['connection_status'] === 'ready' ? 'badge--active' : 'badge--pending' }}">{{ \Illuminate\Support\Str::headline($source['connection_status']) }}</span>
+                    <span class="badge {{ $source['connection_status'] === 'ready' && $source['last_successful_research_at'] ? 'badge--active' : 'badge--pending' }}">{{ $statusLabel }}</span>
                 </div>
             @endforeach
         </article>
     </section>
 
-    <section class="card panel" style="margin-top:1rem;">
+    <section class="card panel" style="margin-top:1rem;" id="recent-research-panel">
         <div class="trend-section-heading">
             <div>
                 <h2>Recent research</h2>
-                <p class="muted">
+                <p class="muted" id="latest-research-summary">
                     @if ($lastResearch)
-                        Last research {{ $lastResearch->created_at->diffForHumans() }} · {{ \Illuminate\Support\Str::headline($lastResearch->status) }}
+                        Last research {{ $lastResearch->created_at->diffForHumans() }} · {{ $lastResearch->statusLabel() }}
                     @else
                         No research has been run for this brand.
                     @endif
@@ -190,20 +216,85 @@
             </div>
         </div>
         @forelse ($jobs as $job)
-            <div class="line-item">
+            <div class="line-item" data-research-job-id="{{ $job->id }}" data-research-status="{{ $job->status }}">
                 <div>
                     <strong>Research #{{ $job->id }}</strong>
-                    <div class="muted">{{ $job->created_at->format('M j, Y g:i A') }} · {{ count($job->source_status ?? []) }} source statuses</div>
+                    <div class="muted">
+                        Created {{ $job->created_at->format('M j, Y g:i A') }}
+                        @if ($job->started_at)
+                            · Started {{ $job->started_at->format('g:i A') }}
+                        @endif
+                        @if ($job->completed_at)
+                            · Finished {{ $job->completed_at->format('g:i A') }}
+                        @endif
+                        · Attempts: {{ $job->attempts ?? 0 }}
+                        · Topics: {{ $job->discovered_topic_count ?? 0 }}
+                        · {{ count($job->source_status ?? []) }} source statuses
+                    </div>
+                    @if (! empty($job->provider_summary))
+                        <div class="muted" style="font-size:0.85rem;">
+                            Providers — Selected: {{ count($job->provider_summary['selected'] ?? []) }},
+                            Invoked: {{ count($job->provider_summary['invoked'] ?? []) }},
+                            With results: {{ count($job->provider_summary['returned_results'] ?? []) }},
+                            Zero results: {{ count($job->provider_summary['zero_results'] ?? []) }},
+                            Config required: {{ count($job->provider_summary['configuration_required'] ?? []) }},
+                            Failed: {{ count($job->provider_summary['failed'] ?? []) }}
+                        </div>
+                    @endif
                     @if ($job->error_message)
-                        <div class="muted">{{ $job->error_message }}</div>
+                        <div class="muted" style="color:#b91c1c;">{{ $job->error_message }}</div>
                     @endif
                 </div>
-                <span class="badge badge--pending">{{ \Illuminate\Support\Str::headline($job->status) }}</span>
+                <span class="badge {{ $job->status === 'completed' ? 'badge--active' : 'badge--pending' }}" data-job-status-label>{{ $job->statusLabel() }}</span>
             </div>
         @empty
             <p class="muted">Research jobs will appear here after you start a run.</p>
         @endforelse
     </section>
+
+    @if ($lastResearch && in_array($lastResearch->status, ['queued', 'running'], true))
+        <script>
+            (function () {
+                const statusUrl = @json(route('brands.trends.status', $brand));
+                const runUrl = @json(route('brands.trends.run', [$brand, $lastResearch]));
+                const initialStatus = @json($lastResearch->status);
+                const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || @json(csrf_token());
+                let triggeredRun = false;
+
+                if (initialStatus === 'queued' && !triggeredRun) {
+                    triggeredRun = true;
+                    fetch(runUrl, {
+                        method: 'POST',
+                        headers: {
+                            'Accept': 'application/json',
+                            'X-CSRF-TOKEN': csrfToken,
+                        },
+                    }).catch(() => {});
+                }
+
+                const poll = setInterval(async () => {
+                    try {
+                        const res = await fetch(statusUrl, { headers: { 'Accept': 'application/json' } });
+                        if (!res.ok) return;
+                        const data = await res.json();
+                        if (!data.job) return;
+
+                        const summaryEl = document.getElementById('latest-research-summary');
+                        if (summaryEl && data.job.status_label) {
+                            summaryEl.textContent = 'Research #' + data.job.id + ' · ' + data.job.status_label;
+                        }
+
+                        if (['completed', 'partial', 'failed'].includes(data.job.status)) {
+                            clearInterval(poll);
+                            window.location.reload();
+                        }
+                    } catch (e) {
+                        // Ignore transient polling errors
+                    }
+                }, 3000);
+            })();
+        </script>
+    @endif
 
     <section class="card panel" style="margin-top:1rem;">
         <h2>Automatic research schedule</h2>

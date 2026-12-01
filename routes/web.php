@@ -48,9 +48,14 @@ Route::middleware(['auth', 'verified'])->group(function () {
         ->name('brands.collaboration');
     Route::get('/brands/{brand}/trends', [TrendIntelligenceController::class, 'index'])
         ->name('brands.trends.index');
+    Route::get('/brands/{brand}/trends/status', [TrendIntelligenceController::class, 'researchStatus'])
+        ->name('brands.trends.status');
     Route::post('/brands/{brand}/trends/research', [TrendIntelligenceController::class, 'startResearch'])
         ->middleware('throttle:6,1')
         ->name('brands.trends.research');
+    Route::post('/brands/{brand}/trends/research/{researchJob}/run', [TrendIntelligenceController::class, 'runQueuedResearch'])
+        ->middleware('throttle:6,1')
+        ->name('brands.trends.run');
     Route::get('/brands/{brand}/trends/{topic}', [TrendIntelligenceController::class, 'show'])
         ->name('brands.trends.show');
     Route::post('/brands/{brand}/trends/{topic}/feedback', [TrendIntelligenceController::class, 'feedback'])

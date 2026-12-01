@@ -31,7 +31,7 @@ class BrandTrendController extends Controller
             'geographic_market' => ['nullable', 'string', 'max:128'],
             'days' => ['nullable', 'integer', Rule::in([7, 30, 90])],
             'sources' => ['nullable', 'array', 'max:10'],
-            'sources.*' => ['string', Rule::in(['rss', 'news_api', 'reddit', 'youtube', 'google_trends'])],
+            'sources.*' => ['string', Rule::in($this->sources->allowedSourceKeys())],
             'sync' => ['nullable', 'boolean'],
             'force' => ['nullable', 'boolean'],
         ]);
@@ -43,7 +43,12 @@ class BrandTrendController extends Controller
         return response()->json([
             'data' => $this->jobPayload($job, $sync),
             'message' => $sync
-                ? ($job->status === 'completed' || $job->status === 'partial' ? 'Trend research completed successfully.' : 'Trend research failed.')
+                ? match ($job->status) {
+                    'completed' => 'Trend research completed successfully.',
+                    'partial' => 'Trend research completed with source limitations.',
+                    'failed' => $job->result_state === 'timed_out' ? 'Trend research timed out.' : 'Trend research failed.',
+                    default => 'Trend research completed.',
+                }
                 : ($created ? 'Trend research queued.' : 'Matching trend research is already active.'),
         ], $statusCode);
     }
@@ -215,7 +220,7 @@ class BrandTrendController extends Controller
             'research_time' => ['nullable', 'date_format:H:i'],
             'timezone' => ['required', 'timezone'],
             'preferred_sources' => ['nullable', 'array', 'max:10'],
-            'preferred_sources.*' => ['string', Rule::in(['rss', 'news_api', 'reddit', 'youtube', 'google_trends'])],
+            'preferred_sources.*' => ['string', Rule::in($this->sources->allowedSourceKeys())],
             'categories' => ['nullable', 'array', 'max:20'],
             'categories.*' => ['string', Rule::in([...array_keys(config('brand.content_categories')), 'general'])],
             'geographic_market' => ['nullable', 'string', 'max:128'],
@@ -375,13 +380,19 @@ class BrandTrendController extends Controller
             'id' => $job->id,
             'brand_id' => $job->brand_id,
             'status' => $job->status,
+            'status_label' => $job->statusLabel(),
             'result_state' => $job->result_state ?? null,
             'result_meta' => $job->result_meta ?? null,
+            'attempts' => (int) ($job->attempts ?? 0),
+            'discovered_topic_count' => (int) ($job->discovered_topic_count ?? 0),
+            'provider_summary' => $job->provider_summary,
             'filters' => $job->filters,
             'sources' => $job->source_status ?? [],
             'error_message' => $job->error_message,
             'created_at' => $job->created_at,
             'started_at' => $job->started_at,
+            'last_heartbeat_at' => $job->last_heartbeat_at,
+            'lease_expires_at' => $job->lease_expires_at,
             'completed_at' => $job->completed_at,
         ];
         if ($includeTopics) {
@@ -408,8 +419,15 @@ class BrandTrendController extends Controller
             'relevance_reason' => $topic->relevance_reason,
             'momentum' => $topic->momentum,
             'momentum_evidence' => $topic->momentum_evidence,
+            'lifecycle_status' => match ($topic->momentum) {
+                null => 'insufficient_history',
+                'established', 'evergreen' => 'stable',
+                'time_sensitive' => 'emerging',
+                default => $topic->momentum,
+            },
             'geographic_market' => $topic->geographic_market,
             'opportunity_score' => $topic->opportunity_score,
+            'score_breakdown' => $topic->score_breakdown,
             'cluster_id' => $topic->cluster_id,
             'participating_platforms' => $topic->participating_platforms ?? [],
             'is_cross_platform' => (bool) $topic->is_cross_platform,
@@ -455,6 +473,8 @@ class BrandTrendController extends Controller
             'topic' => $rec->relationLoaded('topic') && $rec->topic ? [
                 'id' => $rec->topic->id,
                 'title' => $rec->topic->title,
+                'cluster_id' => $rec->topic->cluster_id,
+                'participating_platforms' => $rec->topic->participating_platforms ?? [],
                 'category' => $rec->topic->category,
                 'relevance_score' => $rec->topic->relevance_score,
                 'opportunity_score' => $rec->topic->opportunity_score,

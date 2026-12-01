@@ -333,3 +333,133 @@ def rank_opportunity(
 
 def _utc(value: datetime) -> datetime:
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+_SOURCE_RELIABILITY: dict[str, int] = {
+    "google_trends": 80,
+    "news_api": 75,
+    "rss": 65,
+    "youtube": 60,
+    "reddit": 55,
+}
+
+
+def calculate_explainable_trend_score(
+    *,
+    relevance_score: int,
+    published_at: datetime | None,
+    geographic_market: str | None,
+    observed_market: str | None,
+    distinct_source_keys: list[str],
+    participating_platforms: list[str],
+    evidence_items: list[dict[str, Any]],
+    cross_platform_weight: float = 1.0,
+    lifecycle_status: str | None = None,
+    reference_now: datetime | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Calculate deterministic, explainable opportunity score (0-100) with a breakdown.
+
+    Strictly separates measured values from heuristic estimates, never fabricates
+    missing metrics as zeroes, and never adds incomparable platform metrics together.
+    Duplicate records from the same provider do not inflate source diversity.
+    """
+    now_dt = reference_now or datetime.now(timezone.utc)
+    unique_sources = sorted({s.strip().casefold() for s in distinct_source_keys if s and s.strip()})
+    unique_platforms = sorted({p.strip().casefold() for p in participating_platforms if p and p.strip()})
+
+    # Measured values
+    age_days: float | None = None
+    if published_at is not None:
+        age_days = round(max(0.0, (now_dt - _utc(published_at)).total_seconds() / 86400.0), 2)
+
+    observed_metric_units: dict[str, dict[str, str]] = {}
+    has_engagement_metrics = False
+    for item in evidence_items:
+        sk = (item.get("source_key") or "").strip().casefold()
+        metrics = item.get("metrics") or {}
+        units = item.get("metric_units") or {}
+        if isinstance(metrics, dict) and any(v is not None for v in metrics.values()):
+            has_engagement_metrics = True
+        if sk and isinstance(units, dict) and units:
+            observed_metric_units.setdefault(sk, {}).update(
+                {str(k): str(v) for k, v in units.items() if v is not None}
+            )
+
+    # Heuristic components
+    if age_days is None:
+        timeliness_heuristic = 40
+        timeliness_note = "heuristic_default_missing_published_at"
+    else:
+        timeliness_heuristic = 100 if age_days <= 1 else 85 if age_days <= 7 else 60 if age_days <= 30 else 30
+        timeliness_note = "measured_published_at_recency"
+
+    if unique_sources:
+        reliabilities = [_SOURCE_RELIABILITY.get(sk, 60) for sk in unique_sources]
+        avg_reliability = sum(reliabilities) / len(reliabilities)
+        # Diversity bonus based solely on distinct providers (max +15), never duplicate records
+        diversity_bonus = min(15, (len(unique_sources) - 1) * 7)
+        source_quality_heuristic = min(100, round(avg_reliability + diversity_bonus))
+    else:
+        source_quality_heuristic = 60
+
+    if not geographic_market:
+        geographic_heuristic = 50
+    elif observed_market and geographic_market.casefold() in observed_market.casefold():
+        geographic_heuristic = 100
+    else:
+        geographic_heuristic = 0
+
+    base_score = (
+        relevance_score * 0.45
+        + timeliness_heuristic * 0.25
+        + source_quality_heuristic * 0.20
+        + geographic_heuristic * 0.10
+    )
+
+    is_cross_platform = len(unique_platforms) > 1
+    applied_weight = cross_platform_weight if is_cross_platform else 1.0
+    weighted_score = base_score * applied_weight
+
+    momentum_adj = 0
+    if lifecycle_status == "growing":
+        momentum_adj = 4
+    elif lifecycle_status == "emerging":
+        momentum_adj = 2
+    elif lifecycle_status == "declining":
+        momentum_adj = -4
+    elif lifecycle_status == "expired":
+        momentum_adj = -10
+
+    final_score = max(0, min(100, round(weighted_score + momentum_adj)))
+
+    breakdown = {
+        "final_score": final_score,
+        "measured": {
+            "distinct_source_count": len(unique_sources),
+            "platform_count": len(unique_platforms),
+            "evidence_count": len(evidence_items),
+            "is_cross_platform": is_cross_platform,
+            "age_days": age_days,
+            "has_engagement_metrics": has_engagement_metrics,
+            "observed_metric_units": observed_metric_units,
+        },
+        "heuristic": {
+            "relevance_score": relevance_score,
+            "relevance_weight": 0.45,
+            "timeliness_score": timeliness_heuristic,
+            "timeliness_basis": timeliness_note,
+            "timeliness_weight": 0.25,
+            "source_quality_score": source_quality_heuristic,
+            "source_quality_weight": 0.20,
+            "geographic_score": geographic_heuristic,
+            "geographic_weight": 0.10,
+            "cross_platform_weight": round(applied_weight, 2),
+            "momentum_adjustment": momentum_adj,
+        },
+        "notes": [
+            "Platform-specific engagement metrics are never summed across incompatible units.",
+            "Missing metrics remain absent and are not fabricated as zeroes.",
+        ],
+    }
+
+    return final_score, breakdown

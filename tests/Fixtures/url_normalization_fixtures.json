@@ -1,0 +1,92 @@
+[
+  {
+    "name": "scheme_host_www_and_trailing_slash",
+    "input": "HTTPS://WWW.Example.COM/News/Item/",
+    "expected": "https://example.com/News/Item"
+  },
+  {
+    "name": "default_http_port_80",
+    "input": "http://www.example.com:80/article/",
+    "expected": "http://example.com/article"
+  },
+  {
+    "name": "default_https_port_443",
+    "input": "https://www.youtube.com:443/watch?v=abc123&si=track",
+    "expected": "https://youtube.com/watch?v=abc123"
+  },
+  {
+    "name": "non_default_port_8080_preserved",
+    "input": "http://www.example.com:8080/feed?b=2&a=1",
+    "expected": "http://example.com:8080/feed?a=1&b=2"
+  },
+  {
+    "name": "youtube_si_and_feature_stripped_meaningful_preserved",
+    "input": "https://youtu.be/abc123?si=xyz987&feature=share&t=42",
+    "expected": "https://youtu.be/abc123?t=42"
+  },
+  {
+    "name": "utm_and_tracking_params_stripped_case_insensitive",
+    "input": "https://example.com/post?UTM_SOURCE=x&fbclid=123&gclid=456&dclid=789&msclkid=111&mc_cid=222&mc_eid=333&igshid=444&ref=nav&ref_src=tw&id=99",
+    "expected": "https://example.com/post?id=99"
+  },
+  {
+    "name": "query_parameter_sorting_deterministic",
+    "input": "https://news.example.com/search?z=last&a=first&m=mid",
+    "expected": "https://news.example.com/search?a=first&m=mid&z=last"
+  },
+  {
+    "name": "repeated_query_parameters_preserved_and_sorted",
+    "input": "https://example.com/filter?tag=b&tag=a&page=2",
+    "expected": "https://example.com/filter?page=2&tag=a&tag=b"
+  },
+  {
+    "name": "distinct_article_id_101",
+    "input": "https://example.com/article?id=101",
+    "expected": "https://example.com/article?id=101"
+  },
+  {
+    "name": "distinct_article_id_102",
+    "input": "https://example.com/article?id=102",
+    "expected": "https://example.com/article?id=102"
+  },
+  {
+    "name": "fragment_stripped",
+    "input": "https://example.com/story#comments",
+    "expected": "https://example.com/story"
+  },
+  {
+    "name": "root_slash_preserved",
+    "input": "https://www.example.com/",
+    "expected": "https://example.com/"
+  },
+  {
+    "name": "empty_path_preserved",
+    "input": "https://www.example.com",
+    "expected": "https://example.com"
+  },
+  {
+    "name": "case_sensitivity_in_path_and_query",
+    "input": "https://example.com/CasePath?Token=AbC",
+    "expected": "https://example.com/CasePath?Token=AbC"
+  },
+  {
+    "name": "empty_string",
+    "input": "",
+    "expected": ""
+  },
+  {
+    "name": "whitespace_only",
+    "input": "   ",
+    "expected": ""
+  },
+  {
+    "name": "malformed_no_scheme",
+    "input": "not-a-valid-url",
+    "expected": "not-a-valid-url"
+  },
+  {
+    "name": "malformed_relative_path",
+    "input": "/relative/path?utm_source=x",
+    "expected": "/relative/path?utm_source=x"
+  }
+]

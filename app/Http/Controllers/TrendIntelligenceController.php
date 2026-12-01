@@ -6,10 +6,13 @@ use App\Models\Brand;
 use App\Models\BrandTrendPreference;
 use App\Models\TrendFeedback;
 use App\Models\TrendRecommendation;
+use App\Models\TrendResearchJob;
 use App\Models\TrendingTopic;
 use App\Services\TrendRecommendationPromotionService;
+use App\Services\TrendResearchProcessor;
 use App\Services\TrendResearchService;
 use App\Services\TrendSourceRegistry;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -94,7 +97,8 @@ class TrendIntelligenceController extends Controller
                 'topics' => $brand->trendingTopics()->count(),
                 'high_relevance' => $brand->trendingTopics()->where('relevance_score', '>=', 75)->count(),
                 'emerging' => $brand->trendingTopics()->whereIn('momentum', ['emerging', 'growing'])->count(),
-                'running' => $brand->trendResearchJobs()->whereIn('status', ['queued', 'running'])->count(),
+                'running' => $brand->trendResearchJobs()->where('status', 'running')->count(),
+                'queued' => $brand->trendResearchJobs()->where('status', 'queued')->count(),
             ],
             'lastResearch' => $brand->trendResearchJobs()->latest()->first(),
         ]);
@@ -122,17 +126,77 @@ class TrendIntelligenceController extends Controller
             'geographic_market' => ['nullable', 'string', 'max:128'],
             'days' => ['required', 'integer', Rule::in([7, 30, 90])],
             'sources' => ['nullable', 'array', 'max:10'],
-            'sources.*' => ['string', Rule::in(['rss', 'news_api', 'reddit', 'youtube', 'google_trends'])],
+            'sources.*' => ['string', Rule::in($this->sources->allowedSourceKeys())],
             'sync' => ['nullable', 'boolean'],
         ]);
         $sync = $request->boolean('sync', false);
         [$job, $created] = $this->research->start($brand, $request->user(), $validated, $sync);
 
         $message = $sync
-            ? ($job->status === 'completed' || $job->status === 'partial' ? 'Trend research completed.' : 'Trend research encountered an issue.')
-            : ($created ? 'Trend research was queued. Refresh this page to check its status.' : 'Matching trend research is already active.');
+            ? match ($job->status) {
+                'completed' => 'Trend research completed.',
+                'partial' => 'Trend research completed with source limitations.',
+                'failed' => $job->result_state === 'timed_out' ? 'Trend research timed out.' : 'Trend research failed.',
+                default => 'Trend research status: '.$job->statusLabel().'.',
+            }
+            : ($created
+                ? 'Trend research accepted and queued. Processing will begin shortly.'
+                : ($job->status === 'queued' || $job->status === 'running'
+                    ? 'Matching trend research is already '.($job->status === 'queued' ? 'queued' : 'processing').'.'
+                    : 'Recent matching trend research results are already available.'));
 
         return redirect()->route('brands.trends.index', $brand)->with('success', $message);
+    }
+
+    public function researchStatus(Request $request, Brand $brand): JsonResponse
+    {
+        $this->authorizeBrand($request, $brand);
+        $job = $brand->trendResearchJobs()->latest('id')->first();
+
+        return response()->json([
+            'job' => $job ? $this->serializeJob($job) : null,
+            'metrics' => [
+                'topics' => $brand->trendingTopics()->count(),
+                'high_relevance' => $brand->trendingTopics()->where('relevance_score', '>=', 75)->count(),
+                'emerging' => $brand->trendingTopics()->whereIn('momentum', ['emerging', 'growing'])->count(),
+                'running' => $brand->trendResearchJobs()->where('status', 'running')->count(),
+                'queued' => $brand->trendResearchJobs()->where('status', 'queued')->count(),
+            ],
+        ]);
+    }
+
+    public function runQueuedResearch(
+        Request $request,
+        Brand $brand,
+        TrendResearchJob $researchJob,
+        TrendResearchProcessor $processor,
+    ): JsonResponse {
+        $this->authorizeBrand($request, $brand);
+        abort_unless($researchJob->brand_id === $brand->id, 404);
+
+        $updated = $processor->processJob($researchJob);
+
+        return response()->json([
+            'job' => $this->serializeJob($updated),
+        ]);
+    }
+
+    private function serializeJob(TrendResearchJob $job): array
+    {
+        return [
+            'id' => $job->id,
+            'status' => $job->status,
+            'status_label' => $job->statusLabel(),
+            'result_state' => $job->result_state,
+            'attempts' => (int) $job->attempts,
+            'discovered_topic_count' => (int) $job->discovered_topic_count,
+            'provider_summary' => $job->provider_summary,
+            'error_message' => $job->error_message,
+            'created_at' => $job->created_at?->toIso8601String(),
+            'started_at' => $job->started_at?->toIso8601String(),
+            'last_heartbeat_at' => $job->last_heartbeat_at?->toIso8601String(),
+            'completed_at' => $job->completed_at?->toIso8601String(),
+        ];
     }
 
     public function feedback(Request $request, Brand $brand, TrendingTopic $topic): RedirectResponse
@@ -217,7 +281,7 @@ class TrendIntelligenceController extends Controller
             'research_time' => ['required_if:research_frequency,daily,weekly', 'nullable', 'date_format:H:i'],
             'timezone' => ['required', 'timezone'],
             'preferred_sources' => ['nullable', 'array', 'max:10'],
-            'preferred_sources.*' => ['string', Rule::in(['rss', 'news_api', 'reddit', 'youtube', 'google_trends'])],
+            'preferred_sources.*' => ['string', Rule::in($this->sources->allowedSourceKeys())],
             'categories' => ['nullable', 'array', 'max:20'],
             'categories.*' => ['string', Rule::in([...array_keys(config('brand.content_categories')), 'general'])],
             'geographic_market' => ['nullable', 'string', 'max:128'],

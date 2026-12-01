@@ -145,6 +145,7 @@ class RedditConnector:
                     results.append({
                         "source_key": self.source_key,
                         "source_name": f"{self.source_name} ({subreddit})",
+                        "source_item_id": post_data.get("id"),
                         "title": title[:500],
                         "url": post_url,
                         "published_at": published_at,
@@ -153,6 +154,10 @@ class RedditConnector:
                         "metrics": {
                             "likes": score,
                             "comments": num_comments,
+                        },
+                        "metric_units": {
+                            "likes": "upvotes",
+                            "comments": "comments",
                         },
                     })
             except httpx.HTTPStatusError as error:

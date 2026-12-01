@@ -21,6 +21,8 @@ _STRIP_QUERY_PARAMS = {
     "mc_cid",
     "mc_eid",
     "igshid",
+    "si",
+    "feature",
 }
 
 # Standard English stop words that carry negligible semantic weight for clustering,
@@ -49,7 +51,7 @@ _GENERIC_STOP_WORDS = {
 
 
 def clean_url(url: str | None) -> str:
-    """Standardizes a source URL, stripping tracking parameters and fragments."""
+    """Standardizes a source URL, stripping tracking parameters, default ports, www., and fragments."""
     if not url:
         return ""
     try:
@@ -57,12 +59,21 @@ def clean_url(url: str | None) -> str:
         if not parsed.scheme or not parsed.netloc:
             return url.strip()
 
-        # Filter out tracking query parameters
-        filtered_queries = [
+        scheme = parsed.scheme.lower()
+        netloc = parsed.netloc.lower()
+        if netloc.startswith("www."):
+            netloc = netloc[4:]
+        if scheme == "http" and netloc.endswith(":80"):
+            netloc = netloc[:-3]
+        elif scheme == "https" and netloc.endswith(":443"):
+            netloc = netloc[:-4]
+
+        # Filter out tracking query parameters and sort remaining params for deterministic comparison
+        filtered_queries = sorted(
             (k, v)
             for k, v in parse_qsl(parsed.query, keep_blank_values=True)
             if k.lower() not in _STRIP_QUERY_PARAMS and not k.lower().startswith("utm_")
-        ]
+        )
         new_query = urlencode(filtered_queries)
 
         # Standardize path: remove trailing slash unless it's the root
@@ -70,8 +81,8 @@ def clean_url(url: str | None) -> str:
 
         # Reconstruct URL without fragments or tracking parameters
         clean = urlunparse((
-            parsed.scheme.lower(),
-            parsed.netloc.lower(),
+            scheme,
+            netloc,
             path,
             parsed.params,
             new_query,
@@ -145,3 +156,32 @@ def normalize_trend_title(title: str | None) -> str:
     # Remove leading/trailing non-alphanumeric punctuation
     words = re.findall(r"[\w]+", norm, flags=re.UNICODE)
     return " ".join(words)
+
+
+def extract_entities(text: str | None) -> list[str]:
+    """Deterministically extracts proper-noun / acronym / product-like entities from raw text."""
+    if not text:
+        return []
+    # Match capitalized words, acronyms (AI, GPT-5, B2B), or multi-word capitalized phrases
+    candidates = re.findall(
+        r"\b(?:[A-Z][a-zA-Z0-9\-]*(?:\s+[A-Z][a-zA-Z0-9\-]*)*|[A-Z]{2,}[0-9\-]*)\b",
+        str(text),
+    )
+    seen: set[str] = set()
+    entities: list[str] = []
+    for cand in candidates:
+        norm = cand.strip().casefold()
+        if len(norm) < 2 or norm in _GENERIC_STOP_WORDS:
+            continue
+        if norm not in seen:
+            seen.add(norm)
+            entities.append(norm)
+    return entities
+
+
+def canonical_cluster_key(title: str | None) -> str:
+    """Produces an order-independent canonical key from sorted content tokens."""
+    content = extract_content_tokens(title)
+    if content:
+        return " ".join(sorted(content))
+    return normalize_trend_title(title)

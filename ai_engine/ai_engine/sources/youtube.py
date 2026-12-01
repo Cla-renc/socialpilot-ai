@@ -150,32 +150,41 @@ class YouTubeConnector:
                     channel_title = snippet.get("channelTitle") or "YouTube Channel"
                     published_at = _parse_iso_date(snippet.get("publishedAt"))
                     description = (snippet.get("description") or "").strip()[:1200]
-                    stats = stats_map.get(v_id, {})
-
-                    views = stats.get("views", 0)
-                    likes = stats.get("likes", 0)
-                    comments = stats.get("comments", 0)
-
-                    # Build evidence summary with statistics
+                    stats = stats_map.get(v_id)
+                    metrics: dict[str, Any] = {}
+                    metric_units: dict[str, str] = {}
                     evidence_parts = []
                     if description:
                         evidence_parts.append(description)
-                    if views > 0 or likes > 0:
-                        evidence_parts.append(f"Engagement: {views:,} views, {likes:,} likes, {comments:,} comments.")
+
+                    if stats is not None:
+                        views = stats["views"]
+                        likes = stats["likes"]
+                        comments = stats["comments"]
+                        metrics = {
+                            "views": views,
+                            "likes": likes,
+                            "comments": comments,
+                        }
+                        metric_units = {
+                            "views": "views",
+                            "likes": "likes",
+                            "comments": "comments",
+                        }
+                        if views > 0 or likes > 0:
+                            evidence_parts.append(f"Engagement: {views:,} views, {likes:,} likes, {comments:,} comments.")
 
                     results.append({
                         "source_key": self.source_key,
                         "source_name": f"{self.source_name} ({channel_title})",
+                        "source_item_id": v_id,
                         "title": title[:500],
                         "url": url,
                         "published_at": published_at,
                         "summary": description or None,
                         "evidence": " ".join(evidence_parts) or title,
-                        "metrics": {
-                            "views": views,
-                            "likes": likes,
-                            "comments": comments,
-                        },
+                        "metrics": metrics,
+                        "metric_units": metric_units,
                     })
             except httpx.HTTPStatusError as error:
                 errors.append(f"YouTube Data API returned HTTP {error.response.status_code}.")

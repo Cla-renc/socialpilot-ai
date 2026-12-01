@@ -27,9 +27,15 @@ class TrendingTopic extends Model
         'momentum_evidence',
         'geographic_market',
         'opportunity_score',
+        'score_breakdown',
         'participating_platforms',
         'is_cross_platform',
         'cluster_confidence',
+        'reconciliation_action',
+        'reconciliation_rationale',
+        'merged_from_cluster_ids',
+        'split_from_cluster_id',
+        'ambiguous_matches',
         'researched_at',
     ];
 
@@ -38,9 +44,12 @@ class TrendingTopic extends Model
         return [
             'relevance_score' => 'integer',
             'opportunity_score' => 'integer',
+            'score_breakdown' => 'array',
             'cluster_confidence' => 'integer',
             'is_cross_platform' => 'boolean',
             'participating_platforms' => 'array',
+            'merged_from_cluster_ids' => 'array',
+            'ambiguous_matches' => 'array',
             'researched_at' => 'datetime',
             'content_angles' => 'array',
         ];
@@ -69,5 +78,10 @@ class TrendingTopic extends Model
     public function recommendation(): HasOne
     {
         return $this->hasOne(TrendRecommendation::class, 'trend_topic_id');
+    }
+
+    public function lineages(): HasMany
+    {
+        return $this->hasMany(TrendClusterLineage::class, 'trending_topic_id');
     }
 }

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Services\TrendResearchProcessor;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
@@ -15,7 +16,7 @@ class InternalOpsController extends Controller
     /**
      * Execute a bounded operations cycle: run scheduler checks and process a bounded queue batch.
      */
-    public function cycle(Request $request): JsonResponse
+    public function cycle(Request $request, TrendResearchProcessor $trendProcessor): JsonResponse
     {
         // 1. Timing-safe authentication
         $configuredSecret = (string) config('services.ops.cron_secret', env('INTERNAL_CRON_SECRET', ''));
@@ -63,12 +64,15 @@ class InternalOpsController extends Controller
             // 3. Phase 1: Execute Scheduler (bounded run)
             $scheduleExitCode = Artisan::call('schedule:run', [], $scheduleOutput);
 
-            // 4. Phase 2: Execute Bounded Queue Worker
-            // Strict boundaries: stop when empty, at most 10 jobs, at most 25 seconds runtime
+            // 4. Phase 2: Execute Bounded Trend Research Processing (with stale recovery)
+            $trendResearchSummary = $trendProcessor->processPending(maxJobs: 2, maxSeconds: 20);
+
+            // 5. Phase 3: Execute Bounded Queue Worker
+            // Strict boundaries: stop when empty, at most 10 jobs, at most 20 seconds runtime
             $queueExitCode = Artisan::call('queue:work', [
                 '--stop-when-empty' => true,
                 '--max-jobs' => 10,
-                '--max-time' => 25,
+                '--max-time' => 20,
                 '--tries' => 3,
             ], $queueOutput);
 
@@ -84,6 +88,7 @@ class InternalOpsController extends Controller
                     'exit_code' => $scheduleExitCode,
                     'output' => trim($scheduleOutput->fetch()),
                 ],
+                'trend_research' => $trendResearchSummary,
                 'queue' => [
                     'exit_code' => $queueExitCode,
                     'output' => trim($queueOutput->fetch()),
@@ -94,6 +99,7 @@ class InternalOpsController extends Controller
                 'duration' => $duration,
                 'memory_peak_mb' => $memoryPeakMb,
                 'scheduler_exit' => $scheduleExitCode,
+                'trend_research_processed' => $trendResearchSummary['processed'],
                 'queue_exit' => $queueExitCode,
             ]);
 

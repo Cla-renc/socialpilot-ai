@@ -129,6 +129,7 @@ class InstagramConnector:
                     results.append({
                         "source_key": self.source_key,
                         "source_name": f"{self.source_name} (#{raw_query})",
+                        "source_item_id": item.get("id"),
                         "title": title[:500],
                         "url": permalink,
                         "published_at": pub_date,
@@ -137,6 +138,10 @@ class InstagramConnector:
                         "metrics": {
                             "likes": likes,
                             "comments": comments,
+                        },
+                        "metric_units": {
+                            "likes": "likes",
+                            "comments": "comments",
                         },
                     })
             except httpx.HTTPStatusError as ex:

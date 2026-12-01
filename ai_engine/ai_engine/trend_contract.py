@@ -87,6 +87,14 @@ class TrendCluster:
     latest_observed: datetime | None = None
     summary: str | None = None
     clustering_rationale: str = ""
+    entities: list[str] = field(default_factory=list)
+    keywords: list[str] = field(default_factory=list)
+    deduplicated_count: int = 0
+    ambiguous_matches: list[dict[str, Any]] = field(default_factory=list)
+    merged_from_cluster_ids: list[str] = field(default_factory=list)
+    split_from_cluster_id: str | None = None
+    reconciliation_action: str = "created"
+    reconciliation_rationale: str = ""
 
     @classmethod
     def generate_id(cls, normalized_title: str) -> str:
@@ -102,7 +110,8 @@ class TrendCluster:
             "participating_platforms": self.participating_platforms,
             "primary_platform": self.primary_platform,
             "distinct_source_count": self.distinct_source_count,
-            "evidence_count": self.evidence_count,
+            "evidence_count": len(self.evidence_items),
+            "deduplicated_count": self.deduplicated_count,
             "is_cross_platform": self.is_cross_platform,
             "cluster_confidence": round(self.cluster_confidence, 2),
             "cross_platform_weight": round(self.cross_platform_weight, 2),
@@ -110,5 +119,11 @@ class TrendCluster:
             "latest_observed": self.latest_observed.isoformat() if self.latest_observed else None,
             "summary": self.summary,
             "clustering_rationale": self.clustering_rationale,
-            "evidence_count": len(self.evidence_items),
+            "entities": self.entities,
+            "keywords": self.keywords,
+            "ambiguous_matches": self.ambiguous_matches,
+            "merged_from_cluster_ids": self.merged_from_cluster_ids,
+            "split_from_cluster_id": self.split_from_cluster_id,
+            "reconciliation_action": self.reconciliation_action,
+            "reconciliation_rationale": self.reconciliation_rationale,
         }

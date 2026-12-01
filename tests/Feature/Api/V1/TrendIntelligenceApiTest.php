@@ -157,21 +157,23 @@ class TrendIntelligenceApiTest extends TestCase
             ->assertOk();
 
         $data = $response->json('data');
-        $this->assertCount(5, $data);
+        $this->assertCount(9, $data);
 
         $keys = collect($data)->pluck('key')->all();
-        $this->assertContains('rss', $keys);
-        $this->assertContains('news_api', $keys);
-        $this->assertContains('reddit', $keys);
-        $this->assertContains('youtube', $keys);
-        $this->assertContains('google_trends', $keys);
+        foreach (['tiktok', 'instagram', 'facebook', 'youtube', 'x', 'reddit', 'google_trends', 'rss', 'news_api'] as $expectedKey) {
+            $this->assertContains($expectedKey, $keys);
+        }
 
-        // When unconfigured, news_api, reddit, youtube return configuration_required (not not_implemented)
+        // Verify standardized statuses for core and restricted providers
         $statuses = collect($data)->keyBy('key');
         $this->assertContains($statuses['news_api']['connection_status'], ['ready', 'configuration_required']);
         $this->assertContains($statuses['reddit']['connection_status'], ['ready', 'configuration_required']);
         $this->assertContains($statuses['youtube']['connection_status'], ['ready', 'configuration_required']);
         $this->assertSame('ready', $statuses['google_trends']['connection_status']);
+        $this->assertSame('restricted', $statuses['tiktok']['connection_status']);
+        $this->assertSame('restricted', $statuses['facebook']['connection_status']);
+        $this->assertSame('restricted', $statuses['x']['connection_status']);
+        $this->assertContains($statuses['instagram']['connection_status'], ['ready', 'authorization_required']);
     }
 
     private function researchJob(Brand $brand, User $user): TrendResearchJob

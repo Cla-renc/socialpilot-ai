@@ -152,14 +152,14 @@ class GoogleTrendsConnector:
             results.append({
                 "source_key": self.source_key,
                 "source_name": publisher,
+                "source_item_id": f"{geo}:{title[:100]}",
                 "title": f"{title}: {article_title}" if article_title != title else title,
                 "url": article_url,
                 "published_at": published_at,
                 "summary": snippet or f"Trending search query with {approx_traffic or 'significant'} searches in {geo}.",
                 "evidence": evidence[:1200],
-                "metrics": {
-                    "interest": traffic_num,
-                },
+                "metrics": {"interest": traffic_num} if traffic_num > 0 else {},
+                "metric_units": {"interest": "approx_search_traffic"} if traffic_num > 0 else {},
             })
 
         return results
