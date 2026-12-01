@@ -1,0 +1,136 @@
+name: Internal Ops Cycle
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+
+permissions: {}
+
+concurrency:
+  group: internal-ops-cycle
+  cancel-in-progress: false
+
+jobs:
+  run-cycle:
+    name: Run Bounded Internal Ops Cycle
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+
+    steps:
+      - name: Health warm-up check
+        shell: bash
+        run: |
+          set -euo pipefail
+          HEALTH_URL="https://socialpilot-ai-y4lm.onrender.com/up"
+
+          code1=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --max-time 30 "$HEALTH_URL" || true)
+          echo "Health check attempt 1 returned HTTP ${code1:-000}."
+          if [ "$code1" = "200" ]; then
+            exit 0
+          fi
+
+          echo "Health check attempt 1 did not return HTTP 200; waiting 5 seconds before retry."
+          sleep 5
+
+          code2=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --max-time 25 "$HEALTH_URL" || true)
+          echo "Health check attempt 2 returned HTTP ${code2:-000}."
+          if [ "$code2" = "200" ]; then
+            exit 0
+          fi
+
+          echo "Production health warm-up failed; aborting scheduler POST."
+          exit 1
+
+      - name: Trigger bounded internal ops cycle
+        shell: bash
+        env:
+          INTERNAL_CRON_SECRET: ${{ secrets.INTERNAL_CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          ENDPOINT="https://socialpilot-ai-y4lm.onrender.com/api/internal/ops/cycle"
+
+          if [ -z "${INTERNAL_CRON_SECRET:-}" ]; then
+            echo "INTERNAL_CRON_SECRET secret is not configured in GitHub Actions."
+            exit 1
+          fi
+
+          resp_file=$(mktemp)
+          trap 'rm -f "$resp_file"' EXIT
+
+          set +e
+          http_code=$(
+            printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/json"\n' "$INTERNAL_CRON_SECRET" \
+              | curl --config - \
+                  --request POST \
+                  --silent \
+                  --show-error \
+                  --max-time 55 \
+                  --output "$resp_file" \
+                  --write-out '%{http_code}' \
+                  "$ENDPOINT"
+          )
+          curl_rc=$?
+          set -e
+
+          if [ "$curl_rc" -ne 0 ]; then
+            echo "Scheduler POST failed due to curl/network/timeout error (exit code ${curl_rc}); not retrying."
+            exit 1
+          fi
+
+          if [ "$http_code" -ge 200 ] && [ "$http_code" -lt 300 ]; then
+            python3 - "$resp_file" "$http_code" <<'PY'
+          import json
+          import sys
+
+          resp_path, code = sys.argv[1], sys.argv[2]
+          try:
+              with open(resp_path, "r", encoding="utf-8") as fh:
+                  data = json.load(fh)
+          except Exception:
+              print(f"Scheduler POST succeeded with HTTP {code} (non-JSON body).")
+              sys.exit(0)
+
+          tr = data.get("trend_research") or {}
+          sched = data.get("scheduler") or {}
+          q = data.get("queue") or {}
+          print(
+              f"Scheduler POST succeeded with HTTP {code}: "
+              f"status={data.get('status')}, "
+              f"duration_seconds={data.get('duration_seconds')}, "
+              f"scheduler_exit={sched.get('exit_code')}, "
+              f"trend_processed={tr.get('processed')}, "
+              f"trend_completed={tr.get('completed')}, "
+              f"trend_partial={tr.get('partial')}, "
+              f"trend_failed={tr.get('failed')}, "
+              f"queue_exit={q.get('exit_code')}"
+          )
+          PY
+            exit 0
+          fi
+
+          if [ "$http_code" = "429" ]; then
+            is_locked=$(
+              python3 - "$resp_file" <<'PY'
+          import json
+          import sys
+
+          try:
+              with open(sys.argv[1], "r", encoding="utf-8") as fh:
+                  data = json.load(fh)
+              print("true" if isinstance(data, dict) and data.get("status") == "locked" else "false")
+          except Exception:
+              print("false")
+          PY
+            )
+
+            if [ "$is_locked" = "true" ]; then
+              echo "Scheduler POST returned HTTP 429 with status=locked; another cycle already holds the lock. Exiting cleanly."
+              exit 0
+            fi
+
+            echo "Scheduler POST returned HTTP 429 without status=locked (throttling or unexpected 429)."
+            exit 1
+          fi
+
+          echo "Scheduler POST failed with HTTP ${http_code}."
+          exit 1
