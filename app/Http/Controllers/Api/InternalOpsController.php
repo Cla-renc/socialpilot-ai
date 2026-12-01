@@ -65,14 +65,14 @@ class InternalOpsController extends Controller
             $scheduleExitCode = Artisan::call('schedule:run', [], $scheduleOutput);
 
             // 4. Phase 2: Execute Bounded Trend Research Processing (with stale recovery)
-            $trendResearchSummary = $trendProcessor->processPending(maxJobs: 2, maxSeconds: 20);
+            $trendResearchSummary = $trendProcessor->processPending(maxJobs: 1, maxSeconds: 18);
 
             // 5. Phase 3: Execute Bounded Queue Worker
-            // Strict boundaries: stop when empty, at most 10 jobs, at most 20 seconds runtime
+            // Strict boundaries: stop when empty, at most 10 jobs, at most 15 seconds runtime
             $queueExitCode = Artisan::call('queue:work', [
                 '--stop-when-empty' => true,
                 '--max-jobs' => 10,
-                '--max-time' => 20,
+                '--max-time' => 15,
                 '--tries' => 3,
             ], $queueOutput);
 
@@ -106,16 +106,27 @@ class InternalOpsController extends Controller
             return response()->json($responsePayload, 200);
         } catch (\Throwable $e) {
             Log::error('Internal ops cycle encountered an error', [
-                'exception' => $e->getMessage(),
-                'trace' => $e->getTraceAsString(),
+                'exception_class' => $e::class,
+                'message' => $this->sanitizeErrorMessage($e->getMessage()),
             ]);
 
             return response()->json([
                 'status' => 'error',
-                'message' => 'Operational cycle failed: ' . $e->getMessage(),
+                'message' => 'Operational cycle failed due to an internal error.',
             ], 500);
         } finally {
             $lock->release();
         }
+    }
+
+    private function sanitizeErrorMessage(string $message): string
+    {
+        $sanitized = preg_replace('/Bearer\s+[A-Za-z0-9\-._~+\/]+=*/i', 'Bearer [REDACTED]', $message) ?? $message;
+
+        return preg_replace(
+            '/([?&](?:api_key|key|access_token|token|secret|password)=)[^&\s]+/i',
+            '$1[REDACTED]',
+            $sanitized
+        ) ?? $sanitized;
     }
 }

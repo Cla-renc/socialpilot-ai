@@ -11,9 +11,14 @@ use App\Models\User;
 use App\Services\TrendResearchProcessor;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
+use Mockery;
+use RuntimeException;
 use Tests\TestCase;
 
 class TrendResearchExecutionTest extends TestCase
@@ -328,5 +333,186 @@ class TrendResearchExecutionTest extends TestCase
             'trend_topic_id' => $newTopic->id,
             'status' => 'saved',
         ]);
+    }
+
+    public function test_internal_ops_cycle_processes_at_most_one_job_and_passes_bounded_budgets(): void
+    {
+        $this->fakeSuccessEngine();
+
+        $user = User::factory()->create();
+        $brand = Brand::factory()->for($user)->create();
+
+        $first = TrendResearchJob::query()->create([
+            'user_id' => $user->id,
+            'brand_id' => $brand->id,
+            'status' => 'queued',
+            'criteria_hash' => hash('sha256', 'cycle-cap-1'),
+            'filters' => ['days' => 30, 'sources' => ['google_trends']],
+        ]);
+        $second = TrendResearchJob::query()->create([
+            'user_id' => $user->id,
+            'brand_id' => $brand->id,
+            'status' => 'queued',
+            'criteria_hash' => hash('sha256', 'cycle-cap-2'),
+            'filters' => ['days' => 30, 'sources' => ['google_trends']],
+        ]);
+
+        $response = $this->postJson('/api/internal/ops/cycle', [], [
+            'Authorization' => 'Bearer test-ops-secret-12345',
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('trend_research.processed', 1)
+            ->assertJsonPath('trend_research.completed', 1);
+
+        $this->assertSame('completed', $first->fresh()->status);
+        $this->assertSame('queued', $second->fresh()->status);
+    }
+
+    public function test_internal_ops_cycle_enforces_18s_research_budget_and_15s_queue_max_time(): void
+    {
+        $processor = Mockery::mock(TrendResearchProcessor::class);
+        $processor->shouldReceive('processPending')
+            ->once()
+            ->with(1, 18)
+            ->andReturn([
+                'processed' => 0,
+                'completed' => 0,
+                'partial' => 0,
+                'failed' => 0,
+                'stale_recovered' => 0,
+                'stale_failed' => 0,
+                'duration_seconds' => 0.01,
+                'jobs' => [],
+            ]);
+        $this->app->instance(TrendResearchProcessor::class, $processor);
+
+        Artisan::shouldReceive('call')
+            ->once()
+            ->with('schedule:run', [], Mockery::any())
+            ->andReturn(0);
+        Artisan::shouldReceive('call')
+            ->once()
+            ->with('queue:work', [
+                '--stop-when-empty' => true,
+                '--max-jobs' => 10,
+                '--max-time' => 15,
+                '--tries' => 3,
+            ], Mockery::any())
+            ->andReturn(0);
+
+        $this->postJson('/api/internal/ops/cycle', [], [
+            'X-Ops-Secret' => 'test-ops-secret-12345',
+        ])->assertOk()
+            ->assertJsonPath('status', 'success');
+    }
+
+    public function test_internal_ops_cycle_rejects_invalid_or_unconfigured_secret_and_enforces_rate_limit(): void
+    {
+        Config::set('services.ops.cron_secret', '');
+        $this->postJson('/api/internal/ops/cycle', [], [
+            'Authorization' => 'Bearer test-ops-secret-12345',
+        ])->assertStatus(503);
+
+        Config::set('services.ops.cron_secret', 'test-ops-secret-12345');
+
+        // 1 request above (503) + 9 invalid requests below = 10 requests in 1 minute
+        for ($i = 0; $i < 9; $i++) {
+            $this->postJson('/api/internal/ops/cycle', [], [
+                'Authorization' => 'Bearer wrong-secret',
+            ])->assertStatus(401);
+        }
+
+        // 11th request within 1 minute is rate-limited
+        $this->postJson('/api/internal/ops/cycle', [], [
+            'Authorization' => 'Bearer test-ops-secret-12345',
+        ])->assertStatus(429);
+    }
+
+    public function test_internal_ops_cycle_returns_429_when_cycle_lock_is_held(): void
+    {
+        $lock = Cache::lock('internal_ops_cycle_lock', 60);
+        $this->assertTrue($lock->get());
+
+        try {
+            $this->postJson('/api/internal/ops/cycle', [], [
+                'Authorization' => 'Bearer test-ops-secret-12345',
+            ])->assertStatus(429)
+                ->assertJsonPath('status', 'locked');
+        } finally {
+            $lock->release();
+        }
+    }
+
+    public function test_internal_ops_cycle_sanitizes_errors_and_releases_lock_on_failure(): void
+    {
+        Log::spy();
+
+        $processor = Mockery::mock(TrendResearchProcessor::class);
+        $processor->shouldReceive('processPending')
+            ->once()
+            ->andThrow(new RuntimeException('SQLSTATE[HY000] failed calling https://api.test?api_key=SECRET_KEY_123 with Bearer SECRET_TOK_999'));
+        $this->app->instance(TrendResearchProcessor::class, $processor);
+
+        $response = $this->postJson('/api/internal/ops/cycle', [], [
+            'Authorization' => 'Bearer test-ops-secret-12345',
+        ]);
+
+        $response->assertStatus(500)
+            ->assertJsonPath('status', 'error')
+            ->assertJsonPath('message', 'Operational cycle failed due to an internal error.');
+
+        $body = $response->getContent() ?: '';
+        $this->assertStringNotContainsString('SECRET_KEY_123', $body);
+        $this->assertStringNotContainsString('SECRET_TOK_999', $body);
+        $this->assertStringNotContainsString('SQLSTATE', $body);
+
+        Log::shouldHaveReceived('error')
+            ->withArgs(function (string $msg, array $context): bool {
+                $logged = $context['message'] ?? '';
+
+                return $msg === 'Internal ops cycle encountered an error'
+                    && str_contains($logged, 'api_key=[REDACTED]')
+                    && str_contains($logged, 'Bearer [REDACTED]')
+                    && ! str_contains($logged, 'SECRET_KEY_123')
+                    && ! str_contains($logged, 'SECRET_TOK_999');
+            })
+            ->atLeast()
+            ->once();
+
+        $reacquired = Cache::lock('internal_ops_cycle_lock', 60);
+        $this->assertTrue($reacquired->get());
+        $reacquired->release();
+    }
+
+    public function test_dashboard_and_scheduler_share_processor_without_duplicate_execution(): void
+    {
+        $this->fakeSuccessEngine();
+
+        $user = User::factory()->create();
+        $brand = Brand::factory()->for($user)->create();
+        $job = TrendResearchJob::query()->create([
+            'user_id' => $user->id,
+            'brand_id' => $brand->id,
+            'status' => 'queued',
+            'criteria_hash' => hash('sha256', 'shared-processor-job'),
+            'filters' => ['days' => 30, 'sources' => ['google_trends']],
+        ]);
+
+        // Dashboard claims and completes the job first
+        $this->actingAs($user)
+            ->postJson(route('brands.trends.run', [$brand, $job]))
+            ->assertOk()
+            ->assertJsonPath('job.status', 'completed')
+            ->assertJsonPath('job.attempts', 1);
+
+        // Scheduler cycle runs afterwards and must not re-claim or re-execute the job
+        $this->postJson('/api/internal/ops/cycle', [], [
+            'Authorization' => 'Bearer test-ops-secret-12345',
+        ])->assertOk()
+            ->assertJsonPath('trend_research.processed', 0);
+
+        $this->assertSame(1, (int) $job->fresh()->attempts);
+        $this->assertSame(1, TrendingTopic::query()->where('research_job_id', $job->id)->count());
     }
 }

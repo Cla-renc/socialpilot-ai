@@ -34,10 +34,12 @@ use App\Http\Controllers\Api\V1\SchedulingSettingsApiController;
 use App\Http\Controllers\Api\V1\SubscriptionController;
 use Illuminate\Support\Facades\Route;
 
-Route::post('/internal/ops/cycle', [InternalOpsController::class, 'cycle']);
+Route::post('/internal/ops/cycle', [InternalOpsController::class, 'cycle'])
+    ->middleware('throttle:10,1');
 
 Route::prefix('v1')->group(function () {
-    Route::post('/internal/ops/cycle', [InternalOpsController::class, 'cycle']);
+    Route::post('/internal/ops/cycle', [InternalOpsController::class, 'cycle'])
+        ->middleware('throttle:10,1');
     Route::post('/auth/register', [AuthController::class, 'register']);
     Route::post('/auth/login', [AuthController::class, 'login']);
     Route::post('/login', [AuthController::class, 'login']);
