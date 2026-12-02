@@ -8,6 +8,7 @@ use App\Models\Brand;
 use App\Models\BrandContentDraft;
 use App\Services\BrandContentDraftService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
 
 class BrandContentDraftController extends Controller
 {
@@ -15,7 +16,7 @@ class BrandContentDraftController extends Controller
 
     public function index(Request $request, Brand $brand)
     {
-        abort_unless($brand->user_id === $request->user()->id, 403, 'Unauthorized brand access.');
+        Gate::authorize('view', $brand);
 
         $drafts = $brand->contentDrafts()->latest()->get();
 
@@ -37,7 +38,8 @@ class BrandContentDraftController extends Controller
 
     public function show(Request $request, Brand $brand, BrandContentDraft $draft)
     {
-        abort_unless($brand->id === $draft->brand_id && $brand->user_id === $request->user()->id, 403, 'Unauthorized draft access.');
+        abort_unless($brand->id === $draft->brand_id, 403, 'Unauthorized draft access.');
+        Gate::authorize('view', $brand);
 
         return response()->json([
             'data' => $this->transformDraft($draft),

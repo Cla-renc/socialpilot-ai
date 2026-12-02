@@ -10,6 +10,7 @@ use App\Services\BrandService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 
@@ -21,8 +22,17 @@ class BrandController extends Controller
 
     public function index(Request $request): View
     {
+        $userId = $request->user()->id;
+        $visibleToUser = function ($brands) use ($userId): void {
+            $brands->where('user_id', $userId)
+                ->orWhereHas('members', function ($members) use ($userId): void {
+                    $members->where('user_id', $userId)
+                        ->where('status', 'active');
+                });
+        };
+
         $query = Brand::query()
-            ->where('user_id', $request->user()->id)
+            ->where($visibleToUser)
             ->withCount(['socialAccounts as connected_accounts_count' => fn ($accounts) => $accounts->connected()]);
 
         if ($search = trim((string) $request->query('search', ''))) {
@@ -49,7 +59,7 @@ class BrandController extends Controller
         $brands = $query->orderBy($sort['sort'] ?? 'created_at', $sort['direction'] ?? 'desc')
             ->paginate(12)
             ->withQueryString();
-        $industries = Brand::query()->where('user_id', $request->user()->id)
+        $industries = Brand::query()->where($visibleToUser)
             ->whereNotNull('industry')->distinct()->orderBy('industry')->pluck('industry');
 
         return view('brands.index', compact('brands', 'industries'));
@@ -72,7 +82,7 @@ class BrandController extends Controller
 
     public function show(Request $request, Brand $brand): View
     {
-        abort_unless($brand->user_id === $request->user()->id, 403, 'Unauthorized brand access.');
+        Gate::authorize('view', $brand);
         $brand->load('settings')->loadCount([
             'socialAccounts as connected_accounts_count' => fn ($accounts) => $accounts->connected(),
             'contentDrafts',

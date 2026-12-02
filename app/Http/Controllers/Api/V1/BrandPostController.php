@@ -8,6 +8,7 @@ use App\Models\Brand;
 use App\Models\BrandPost;
 use App\Services\PublishingService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
 
 class BrandPostController extends Controller
 {
@@ -15,7 +16,7 @@ class BrandPostController extends Controller
 
     public function index(Request $request, Brand $brand)
     {
-        abort_unless($brand->user_id === $request->user()->id, 403, 'Unauthorized brand access.');
+        Gate::authorize('view', $brand);
 
         $posts = $brand->posts()->latest()->get();
 
@@ -37,7 +38,8 @@ class BrandPostController extends Controller
 
     public function show(Request $request, Brand $brand, BrandPost $post)
     {
-        abort_unless($brand->id === $post->brand_id && $brand->user_id === $request->user()->id, 403, 'Unauthorized post access.');
+        abort_unless($brand->id === $post->brand_id, 403, 'Unauthorized post access.');
+        Gate::authorize('view', $brand);
 
         return response()->json([
             'data' => $this->transformPost($post),

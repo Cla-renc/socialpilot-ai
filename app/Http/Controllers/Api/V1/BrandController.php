@@ -11,6 +11,7 @@ use App\Models\Brand;
 use App\Services\BrandService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
 
 class BrandController extends Controller
@@ -19,8 +20,15 @@ class BrandController extends Controller
 
     public function index(Request $request)
     {
+        $userId = $request->user()->id;
         $query = Brand::query()
-            ->where('user_id', $request->user()->id)
+            ->where(function ($brands) use ($userId): void {
+                $brands->where('user_id', $userId)
+                    ->orWhereHas('members', function ($members) use ($userId): void {
+                        $members->where('user_id', $userId)
+                            ->where('status', 'active');
+                    });
+            })
             ->with('settings')
             ->withCount(['socialAccounts as connected_accounts_count' => fn ($accounts) => $accounts->connected()]);
 
@@ -70,7 +78,7 @@ class BrandController extends Controller
 
     public function show(Request $request, Brand $brand)
     {
-        abort_unless($brand->user_id === $request->user()->id, 403, 'Unauthorized brand access.');
+        Gate::authorize('view', $brand);
 
         return response()->json([
             'data' => BrandResource::make($brand->load('settings')->loadCount([
@@ -81,7 +89,7 @@ class BrandController extends Controller
 
     public function overview(Request $request, Brand $brand)
     {
-        $this->authorizeBrand($request, $brand);
+        Gate::authorize('view', $brand);
 
         return response()->json([
             'data' => [
