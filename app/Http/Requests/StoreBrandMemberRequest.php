@@ -15,7 +15,7 @@ class StoreBrandMemberRequest extends FormRequest
     {
         return [
             'email' => ['required', 'email', 'exists:users,email'],
-            'role' => ['nullable', 'string', 'in:owner,admin,editor,reviewer,viewer'],
+            'role' => ['nullable', 'string', 'in:admin,editor,reviewer,viewer'],
             'status' => ['nullable', 'string', 'in:active,pending'],
         ];
     }

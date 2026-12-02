@@ -40,15 +40,22 @@ class BrandApprovalRequestController extends Controller
 
     public function store(StoreBrandApprovalRequest $request, Brand $brand)
     {
-        Gate::authorize('view', $brand);
+        Gate::authorize('requestApproval', $brand);
+
+        $validated = $request->validated();
+        $requestedStatus = $validated['status'] ?? 'pending';
+        if ($requestedStatus !== 'pending') {
+            Gate::authorize('approve', $brand);
+        }
 
         $approval = $brand->approvalRequests()->create([
             'requested_by' => $request->user()->id,
-            'resource_type' => $request->validated()['resource_type'],
-            'resource_id' => $request->validated()['resource_id'],
-            'status' => $request->validated()['status'] ?? 'pending',
-            'notes' => $request->validated()['notes'] ?? null,
-            'metadata' => $request->validated()['metadata'] ?? [],
+            'approved_by' => $requestedStatus === 'pending' ? null : $request->user()->id,
+            'resource_type' => $validated['resource_type'],
+            'resource_id' => $validated['resource_id'],
+            'status' => $requestedStatus,
+            'notes' => $validated['notes'] ?? null,
+            'metadata' => $validated['metadata'] ?? [],
         ]);
 
         return response()->json([
@@ -66,7 +73,7 @@ class BrandApprovalRequestController extends Controller
     public function update(Request $request, Brand $brand, BrandApprovalRequest $approvalRequest)
     {
         abort_unless($brand->id === $approvalRequest->brand_id, 403, 'Approval request does not belong to this brand.');
-        Gate::authorize('view', $brand);
+        Gate::authorize('approve', $brand);
 
         $validated = $request->validate([
             'status' => ['required', 'string', 'in:pending,approved,rejected'],
@@ -75,7 +82,7 @@ class BrandApprovalRequestController extends Controller
 
         $approvalRequest->fill([
             'status' => $validated['status'],
-            'approved_by' => $request->user()->id,
+            'approved_by' => $validated['status'] === 'pending' ? null : $request->user()->id,
             'notes' => $validated['notes'] ?? $approvalRequest->notes,
         ]);
         $approvalRequest->save();

@@ -4,6 +4,7 @@ namespace Tests\Feature\Api\V1;
 
 use App\Models\Brand;
 use App\Models\BrandMember;
+use App\Models\BrandPost;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Config;
@@ -41,9 +42,18 @@ class PhaseNineApiTest extends TestCase
 
         $list->assertOk()->assertJsonPath('data.0.role', 'editor');
 
+        $post = BrandPost::create([
+            'user_id' => $owner->id,
+            'brand_id' => $brand->id,
+            'provider' => 'internal',
+            'platform' => 'linkedin',
+            'status' => 'queued',
+            'content' => 'Post awaiting editorial approval.',
+        ]);
+
         $approval = $this->actingAs($memberUser, 'sanctum')->postJson('/api/v1/brands/'.$brand->id.'/approval-requests', [
             'resource_type' => 'brand_post',
-            'resource_id' => 42,
+            'resource_id' => $post->id,
             'notes' => 'Please review this draft for publishing.',
         ]);
 

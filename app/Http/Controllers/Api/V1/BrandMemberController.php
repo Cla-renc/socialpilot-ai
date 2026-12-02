@@ -58,9 +58,12 @@ class BrandMemberController extends Controller
 
     public function update(UpdateBrandMemberRequest $request, Brand $brand, BrandMember $member)
     {
-        Gate::authorize('update', $member);
+        abort_unless($member->brand_id === $brand->id, 404, 'Member not found for this brand.');
 
-        $member = $this->memberService->updateMemberRole($member, $request->validated());
+        $validated = $request->validated();
+        Gate::authorize('update', [$member, $validated['role']]);
+
+        $member = $this->memberService->updateMemberRole($member, $validated);
 
         return response()->json([
             'data' => [
@@ -75,6 +78,7 @@ class BrandMemberController extends Controller
 
     public function destroy(Request $request, Brand $brand, BrandMember $member)
     {
+        abort_unless($member->brand_id === $brand->id, 404, 'Member not found for this brand.');
         Gate::authorize('delete', $member);
 
         $member->delete();
