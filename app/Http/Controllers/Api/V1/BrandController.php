@@ -29,7 +29,10 @@ class BrandController extends Controller
                             ->where('status', 'active');
                     });
             })
-            ->with('settings')
+            ->with([
+                'settings',
+                'members' => fn ($members) => $members->where('user_id', $userId),
+            ])
             ->withCount(['socialAccounts as connected_accounts_count' => fn ($accounts) => $accounts->connected()]);
 
         if ($search = trim((string) $request->query('search', ''))) {
@@ -80,10 +83,16 @@ class BrandController extends Controller
     {
         Gate::authorize('view', $brand);
 
+        $userId = $request->user()->id;
+        $brand->loadMissing([
+            'settings',
+            'members' => fn ($members) => $members->where('user_id', $userId),
+        ])->loadCount([
+            'socialAccounts as connected_accounts_count' => fn ($accounts) => $accounts->connected(),
+        ]);
+
         return response()->json([
-            'data' => BrandResource::make($brand->load('settings')->loadCount([
-                'socialAccounts as connected_accounts_count' => fn ($accounts) => $accounts->connected(),
-            ]))->resolve($request),
+            'data' => BrandResource::make($brand)->resolve($request),
         ]);
     }
 
@@ -91,15 +100,20 @@ class BrandController extends Controller
     {
         Gate::authorize('view', $brand);
 
+        $user = $request->user();
+        $brand->loadMissing([
+            'members' => fn ($members) => $members->where('user_id', $user->id),
+        ]);
+
         return response()->json([
-            'data' => [
+            'data' => array_merge([
                 'brand_id' => $brand->id,
                 'status' => $brand->status,
                 'connected_accounts' => $brand->socialAccounts()->connected()->count(),
                 'content_drafts' => $brand->contentDrafts()->count(),
                 'posts' => $brand->posts()->count(),
                 'campaigns' => $brand->campaigns()->count(),
-            ],
+            ], BrandResource::resolveCallerAccess($brand, $user)),
         ]);
     }
 

@@ -439,4 +439,53 @@ class OwnerOnlyRouteAuthorizationTest extends TestCase
             'brand_id' => $foreignBrand->id,
         ]);
     }
+
+    public function test_brand_permission_contract_matches_owner_only_and_role_route_authorization(): void
+    {
+        $owner = User::factory()->create();
+        $brand = Brand::factory()->create(['user_id' => $owner->id]);
+
+        $admin = $this->createMember($brand, $owner, 'admin', 'active');
+        $editor = $this->createMember($brand, $owner, 'editor', 'active');
+        $reviewer = $this->createMember($brand, $owner, 'reviewer', 'active');
+        $viewer = $this->createMember($brand, $owner, 'viewer', 'active');
+
+        $ownerData = $this->actingAs($owner, 'sanctum')
+            ->getJson("/api/v1/brands/{$brand->id}")
+            ->assertOk()
+            ->json('data');
+
+        $this->assertSame('owner', $ownerData['current_user_role']);
+        $this->assertNull($ownerData['current_user_membership_status']);
+        $this->assertTrue($ownerData['permissions']['edit_brand']);
+        $this->assertTrue($ownerData['permissions']['manage_brand_settings']);
+        $this->assertTrue($ownerData['permissions']['delete_brand']);
+        $this->assertTrue($ownerData['permissions']['create_posts']);
+        $this->assertTrue($ownerData['permissions']['create_content_drafts']);
+
+        foreach ([
+            ['user' => $admin, 'role' => 'admin', 'manage_members' => true, 'request_approval' => true, 'approve_content' => true],
+            ['user' => $editor, 'role' => 'editor', 'manage_members' => false, 'request_approval' => true, 'approve_content' => false],
+            ['user' => $reviewer, 'role' => 'reviewer', 'manage_members' => false, 'request_approval' => false, 'approve_content' => true],
+            ['user' => $viewer, 'role' => 'viewer', 'manage_members' => false, 'request_approval' => false, 'approve_content' => false],
+        ] as $case) {
+            $data = $this->actingAs($case['user'], 'sanctum')
+                ->getJson("/api/v1/brands/{$brand->id}")
+                ->assertOk()
+                ->json('data');
+
+            $this->assertSame($case['role'], $data['current_user_role']);
+            $this->assertSame('active', $data['current_user_membership_status']);
+            $this->assertFalse($data['permissions']['edit_brand']);
+            $this->assertFalse($data['permissions']['manage_brand_settings']);
+            $this->assertFalse($data['permissions']['delete_brand']);
+            $this->assertFalse($data['permissions']['create_posts']);
+            $this->assertFalse($data['permissions']['create_content_drafts']);
+            $this->assertFalse($data['permissions']['edit_content_drafts']);
+            $this->assertFalse($data['permissions']['delete_content_drafts']);
+            $this->assertSame($case['manage_members'], $data['permissions']['manage_brand_members']);
+            $this->assertSame($case['request_approval'], $data['permissions']['request_approval']);
+            $this->assertSame($case['approve_content'], $data['permissions']['approve_content']);
+        }
+    }
 }
