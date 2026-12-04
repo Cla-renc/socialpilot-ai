@@ -30,3 +30,59 @@ jobs:
 
       - name: Run tests
         run: php artisan test
+
+  flutter-tests:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: mobile
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          cache: true
+
+      - name: Check Flutter and Dart versions
+        run: |
+          flutter --version
+          dart --version
+
+      - name: Install Flutter dependencies
+        run: flutter pub get
+
+      - name: Analyze Flutter source and compilable tests
+        run: >
+          flutter analyze
+          lib
+          test/brand_permissions_test.dart
+          test/brand_management_test.dart
+          test/content_generation_test.dart
+          test/local_stabilisation_ui_test.dart
+          test/media_generation_test.dart
+          test/operational_dashboard_test.dart
+          test/publishing_test.dart
+          test/scheduling_test.dart
+          test/trend_intelligence_test.dart
+          test/trend_recommendations_test.dart
+          test/widget_test.dart
+
+      - name: Run Flutter tests
+        run: >
+          flutter test
+          test/brand_permissions_test.dart
+          test/brand_management_test.dart
+          test/content_generation_test.dart
+          test/local_stabilisation_ui_test.dart
+          test/media_generation_test.dart
+          test/operational_dashboard_test.dart
+          test/publishing_test.dart
+          test/scheduling_test.dart
+          test/trend_intelligence_test.dart
+          test/trend_recommendations_test.dart
+          test/widget_test.dart
