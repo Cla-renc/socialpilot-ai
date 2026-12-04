@@ -330,7 +330,23 @@ void main() {
       requests.add(request);
       final path = request.url.path;
       if (path == '/api/v1/brands') {
-        return http.Response(jsonEncode({'data': [{'id': 1, 'name': 'EdgeCorp'}]}), 200);
+        return http.Response(
+          jsonEncode({
+            'data': [
+              {
+                'id': 1,
+                'name': 'EdgeCorp',
+                'current_user_role': 'owner',
+                'permissions': {
+                  'view_brand': true,
+                  'view_content_drafts': true,
+                  'create_content_drafts': true,
+                },
+              },
+            ],
+          }),
+          200,
+        );
       }
       if (path == '/api/v1/brands/1/recommendations') {
         return http.Response(jsonEncode({'data': [recommendationItem]}), 200);
@@ -408,7 +424,23 @@ void main() {
     final service = _service((request) async {
       final path = request.url.path;
       if (path == '/api/v1/brands') {
-        return http.Response(jsonEncode({'data': [{'id': 1, 'name': 'ObservaCorp'}]}), 200);
+        return http.Response(
+          jsonEncode({
+            'data': [
+              {
+                'id': 1,
+                'name': 'ObservaCorp',
+                'current_user_role': 'owner',
+                'permissions': {
+                  'view_brand': true,
+                  'view_content_drafts': true,
+                  'create_content_drafts': true,
+                },
+              },
+            ],
+          }),
+          200,
+        );
       }
       if (path == '/api/v1/brands/1/recommendations') {
         return http.Response(jsonEncode({'data': [recommendationItem]}), 200);

@@ -13,7 +13,10 @@ import 'screens/publishing/publishing_details_screen.dart';
 import 'screens/publishing/publish_now_screen.dart';
 import 'screens/publishing/publishing_notifications_screen.dart';
 import 'screens/analytics/analytics_dashboard_screen.dart';
+import 'models/brand_permissions.dart';
 import 'models/publishing_attempt.dart';
+
+export 'models/brand_permissions.dart';
 
 const String _apiBaseUrl = String.fromEnvironment(
   'API_BASE_URL',
@@ -1422,6 +1425,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         ],
                         onChanged: _selectBrand,
                       ),
+                      if (_selectedBrandId != null)
+                        for (final row in brands.where(
+                          (b) => b['id'] == _selectedBrandId,
+                        ))
+                          Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: BrandRoleBadge(
+                                brand: Brand.fromJson(row),
+                              ),
+                            ),
+                          ),
                       const SizedBox(height: 16),
                       GridView.count(
                         crossAxisCount: columns,
@@ -1715,6 +1731,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final selected = brands.where((brand) => brand['id'] == brandId);
     if (selected.isEmpty) return;
     final brand = Brand.fromJson(selected.first);
+    if (!brand.permissions.viewBrand) {
+      _showMessage(context, 'You do not have permission to view this brand.');
+      return;
+    }
     Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
         builder: (_) => BrandDetailScreen(
@@ -2293,8 +2313,20 @@ class _BrandListScreenState extends State<BrandListScreen> {
                                     onBackgroundImageError: (_, _) {},
                                   ),
                             title: Text(brand.name),
-                            subtitle: Text(
-                              '${brand.industry ?? 'Brand'} · ${brand.status}',
+                            subtitle: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  '${brand.industry ?? 'Brand'} · ${brand.status}',
+                                ),
+                                if (brand.roleLabel != null ||
+                                    brand.membershipStatusLabel != null)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 4),
+                                    child: BrandRoleBadge(brand: brand),
+                                  ),
+                              ],
                             ),
                             trailing: brand.id == _selectedBrandId
                                 ? const Icon(
@@ -2308,18 +2340,21 @@ class _BrandListScreenState extends State<BrandListScreen> {
                                     ),
                                     onPressed: () => _selectBrand(brand),
                                   ),
-                            onTap: () async {
-                              await Navigator.of(context).push<void>(
-                                MaterialPageRoute(
-                                  builder: (_) => BrandDetailScreen(
-                                    brand: brand,
-                                    onChanged: () => setState(_loadBrands),
-                                    service: _authService,
-                                  ),
-                                ),
-                              );
-                              if (mounted) setState(_loadBrands);
-                            },
+                            onTap: brand.permissions.viewBrand
+                                ? () async {
+                                    await Navigator.of(context).push<void>(
+                                      MaterialPageRoute(
+                                        builder: (_) => BrandDetailScreen(
+                                          brand: brand,
+                                          onChanged: () =>
+                                              setState(_loadBrands),
+                                          service: _authService,
+                                        ),
+                                      ),
+                                    );
+                                    if (mounted) setState(_loadBrands);
+                                  }
+                                : null,
                           ),
                           Padding(
                             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
@@ -2331,14 +2366,16 @@ class _BrandListScreenState extends State<BrandListScreen> {
                                   label: const Text('Select'),
                                 ),
                                 const Spacer(),
-                                IconButton(
-                                  tooltip: 'Edit brand',
-                                  onPressed: () => _openForm(brand),
-                                  icon: const Icon(Icons.edit_outlined),
-                                ),
-                                IconButton(
-                                  tooltip: 'Delete brand',
-                                  onPressed: () async {
+                                if (brand.permissions.editBrand)
+                                  IconButton(
+                                    tooltip: 'Edit brand',
+                                    onPressed: () => _openForm(brand),
+                                    icon: const Icon(Icons.edit_outlined),
+                                  ),
+                                if (brand.permissions.deleteBrand)
+                                  IconButton(
+                                    tooltip: 'Delete brand',
+                                    onPressed: () async {
                                     final confirmed = await showDialog<bool>(
                                       context: context,
                                       builder: (context) => AlertDialog(
@@ -2376,9 +2413,9 @@ class _BrandListScreenState extends State<BrandListScreen> {
                                         }
                                       }
                                     }
-                                  },
-                                  icon: const Icon(Icons.delete_outline),
-                                ),
+                                    },
+                                    icon: const Icon(Icons.delete_outline),
+                                  ),
                               ],
                             ),
                           ),
@@ -2518,6 +2555,10 @@ class _BrandFormScreenState extends State<BrandFormScreen> {
   }
 
   Future<void> _save() async {
+    if (widget.brand != null && !widget.brand!.permissions.editBrand) {
+      _showMessage(context, 'You do not have permission to edit this brand.');
+      return;
+    }
     if (!_formKey.currentState!.validate()) return;
     setState(() => _saving = true);
     const listFields = {
@@ -2562,6 +2603,7 @@ class _BrandFormScreenState extends State<BrandFormScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final canEdit = widget.brand == null || widget.brand!.permissions.editBrand;
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.brand == null ? 'Create brand' : 'Edit brand'),
@@ -2571,6 +2613,18 @@ class _BrandFormScreenState extends State<BrandFormScreen> {
         child: ListView(
           padding: const EdgeInsets.all(20),
           children: [
+            if (!canEdit)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 12),
+                child: Card(
+                  child: Padding(
+                    padding: EdgeInsets.all(12),
+                    child: Text(
+                      'You do not have permission to edit this brand.',
+                    ),
+                  ),
+                ),
+              ),
             if (_logo != null)
               ListTile(
                 leading: const Icon(Icons.image),
@@ -2666,7 +2720,7 @@ class _BrandFormScreenState extends State<BrandFormScreen> {
               ),
             const SizedBox(height: 20),
             FilledButton(
-              onPressed: _saving ? null : _save,
+              onPressed: (!canEdit || _saving) ? null : _save,
               child: _saving
                   ? const CircularProgressIndicator()
                   : Text(
@@ -2707,8 +2761,13 @@ class _BrandDetailScreenState extends State<BrandDetailScreen> {
     _service = widget.service ?? AuthService();
     _socialOAuthEvents.addListener(_handleOAuthResult);
     WidgetsBinding.instance.addPostFrameCallback((_) => _handleOAuthResult());
-    _socialData = _service.fetchBrandSocialAccounts(widget.brand.id);
-    _overview = _service.fetchBrandOverview(widget.brand.id);
+    if (widget.brand.permissions.viewBrand) {
+      _socialData = _service.fetchBrandSocialAccounts(widget.brand.id);
+      _overview = _service.fetchBrandOverview(widget.brand.id);
+    } else {
+      _socialData = Future.value(const <String, dynamic>{});
+      _overview = Future.value(const <String, dynamic>{});
+    }
   }
 
   @override
@@ -2740,27 +2799,59 @@ class _BrandDetailScreenState extends State<BrandDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final brand = widget.brand;
+    final permissions = brand.permissions;
     final settings = brand.settings;
     return Scaffold(
       appBar: AppBar(title: Text(brand.name)),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    brand.name,
-                    style: Theme.of(context).textTheme.headlineSmall,
+      body: !permissions.viewBrand
+          ? ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(18),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          brand.name,
+                          style: Theme.of(context).textTheme.headlineSmall,
+                        ),
+                        const SizedBox(height: 8),
+                        BrandRoleBadge(brand: brand),
+                        const SizedBox(height: 12),
+                        const Text(
+                          'You do not have permission to view this brand.',
+                        ),
+                      ],
+                    ),
                   ),
-                  const SizedBox(height: 8),
-                  Text(
-                    '${brand.status.toUpperCase()} · ${brand.industry ?? 'No industry'}',
-                  ),
-                  const Divider(height: 24),
+                ),
+              ],
+            )
+          : ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(18),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          brand.name,
+                          style: Theme.of(context).textTheme.headlineSmall,
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          '${brand.status.toUpperCase()} · ${brand.industry ?? 'No industry'}',
+                        ),
+                        if (brand.roleLabel != null ||
+                            brand.membershipStatusLabel != null) ...[
+                          const SizedBox(height: 8),
+                          BrandRoleBadge(brand: brand),
+                        ],
+                        const Divider(height: 24),
                   for (final row in <String, String?>{
                     'Description': brand.description,
                     'Niche': brand.niche,
@@ -2848,45 +2939,52 @@ class _BrandDetailScreenState extends State<BrandDetailScreen> {
               );
             },
           ),
-          Wrap(
-            spacing: 8,
-            children: [
-              OutlinedButton.icon(
-                onPressed: () async {
-                  final updated = await Navigator.of(context).push<Brand>(
-                    MaterialPageRoute(
-                      builder: (_) =>
-                          BrandFormScreen(brand: brand, service: _service),
+          if (permissions.editBrand || permissions.manageBrandSettings)
+            Wrap(
+              spacing: 8,
+              children: [
+                if (permissions.editBrand)
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      final updated = await Navigator.of(context).push<Brand>(
+                        MaterialPageRoute(
+                          builder: (_) =>
+                              BrandFormScreen(brand: brand, service: _service),
+                        ),
+                      );
+                      if (updated != null && context.mounted) {
+                        widget.onChanged();
+                        Navigator.of(context).pop();
+                      }
+                    },
+                    icon: const Icon(Icons.edit),
+                    label: const Text('Edit'),
+                  ),
+                if (permissions.manageBrandSettings)
+                  OutlinedButton(
+                    onPressed: () async {
+                      try {
+                        await _service.updateBrandStatus(
+                          brand.id,
+                          brand.status == 'active' ? 'paused' : 'active',
+                        );
+                        if (context.mounted) {
+                          _showMessage(context, 'Brand status updated.');
+                          widget.onChanged();
+                          Navigator.of(context).pop();
+                        }
+                      } on ApiException catch (error) {
+                        if (context.mounted) {
+                          _showMessage(context, error.message);
+                        }
+                      }
+                    },
+                    child: Text(
+                      brand.status == 'active' ? 'Pause' : 'Activate',
                     ),
-                  );
-                  if (updated != null && context.mounted) {
-                    widget.onChanged();
-                    Navigator.of(context).pop();
-                  }
-                },
-                icon: const Icon(Icons.edit),
-                label: const Text('Edit'),
-              ),
-              OutlinedButton(
-                onPressed: () async {
-                  try {
-                    await _service.updateBrandStatus(
-                      brand.id,
-                      brand.status == 'active' ? 'paused' : 'active',
-                    );
-                    if (context.mounted) {
-                      _showMessage(context, 'Brand status updated.');
-                      widget.onChanged();
-                      Navigator.of(context).pop();
-                    }
-                  } on ApiException catch (error) {
-                    if (context.mounted) _showMessage(context, error.message);
-                  }
-                },
-                child: Text(brand.status == 'active' ? 'Pause' : 'Activate'),
-              ),
-            ],
-          ),
+                  ),
+              ],
+            ),
           const SizedBox(height: 12),
           Text(
             'Social accounts',
@@ -2918,7 +3016,9 @@ class _BrandDetailScreenState extends State<BrandDetailScreen> {
                             ? 'Configuration required · Not connected'
                             : 'Ready to authorize · Not connected',
                       ),
-                      trailing: provider['configured'] == true
+                      trailing:
+                          permissions.manageBrandSettings &&
+                              provider['configured'] == true
                           ? IconButton(
                               tooltip: 'Connect ${provider['name']}',
                               icon: const Icon(Icons.link),
@@ -2944,20 +3044,22 @@ class _BrandDetailScreenState extends State<BrandDetailScreen> {
                         ].join('\n'),
                       ),
                       isThreeLine: true,
-                      trailing: PopupMenuButton<String>(
-                        onSelected: (action) =>
-                            _handleAccountAction(action, item),
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(
-                            value: 'check',
-                            child: Text('Check / refresh'),
-                          ),
-                          PopupMenuItem(
-                            value: 'disconnect',
-                            child: Text('Disconnect'),
-                          ),
-                        ],
-                      ),
+                      trailing: permissions.manageBrandSettings
+                          ? PopupMenuButton<String>(
+                              onSelected: (action) =>
+                                  _handleAccountAction(action, item),
+                              itemBuilder: (_) => const [
+                                PopupMenuItem(
+                                  value: 'check',
+                                  child: Text('Check / refresh'),
+                                ),
+                                PopupMenuItem(
+                                  value: 'disconnect',
+                                  child: Text('Disconnect'),
+                                ),
+                              ],
+                            )
+                          : null,
                     ),
                 ],
               );
@@ -3158,6 +3260,16 @@ class _ContentScreenState extends State<ContentScreen> {
                               onChanged: (b) => setState(() => _selectedBrand = b),
                             ),
                           ),
+                        if (_selectedBrand != null &&
+                            (_selectedBrand!.roleLabel != null ||
+                                _selectedBrand!.membershipStatusLabel != null))
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: BrandRoleBadge(brand: _selectedBrand!),
+                            ),
+                          ),
                         Expanded(
                           child: DefaultTabController(
                             length: 2,
@@ -3167,7 +3279,17 @@ class _ContentScreenState extends State<ContentScreen> {
                                   Tab(text: 'Generate'),
                                   Tab(text: 'Library'),
                                 ]),
-                                Expanded(
+                                if (_selectedBrand != null &&
+                            (_selectedBrand!.roleLabel != null ||
+                                _selectedBrand!.membershipStatusLabel != null))
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: BrandRoleBadge(brand: _selectedBrand!),
+                            ),
+                          ),
+                        Expanded(
                                   child: TabBarView(children: [
                                     ContentGenerateTab(
                                       brand: _selectedBrand!,
@@ -3344,10 +3466,20 @@ class _ContentGenerateTabState extends State<ContentGenerateTab> {
         const SizedBox(height: 16),
 
         // Generate button
+        if (!widget.brand.permissions.createContentDrafts)
+          const Padding(
+            padding: EdgeInsets.only(bottom: 12),
+            child: Text(
+              'You do not have permission to create content drafts for this brand.',
+              style: TextStyle(color: Colors.orange),
+            ),
+          ),
         SizedBox(
           width: double.infinity,
           child: ElevatedButton(
-            onPressed: _generating ? null : _generate,
+            onPressed: (!widget.brand.permissions.createContentDrafts || _generating)
+                ? null
+                : _generate,
             child: _generating
                 ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(strokeWidth: 2))
                 : const Text('Generate content'),
@@ -3493,6 +3625,14 @@ class _ContentLibraryTabState extends State<ContentLibraryTab> {
   }
 
   Future<void> _load() async {
+    if (!widget.brand.permissions.viewContentDrafts) {
+      setState(() {
+        _drafts = const [];
+        _loading = false;
+        _error = null;
+      });
+      return;
+    }
     setState(() { _loading = true; _error = null; });
     try {
       final drafts = await widget.service.fetchContentDrafts(
@@ -3550,7 +3690,17 @@ class _ContentLibraryTabState extends State<ContentLibraryTab> {
           ),
         ),
         Expanded(
-          child: _loading
+          child: !widget.brand.permissions.viewContentDrafts
+              ? const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Text(
+                      'You do not have permission to view content drafts for this brand.',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                )
+              : _loading
               ? const Center(child: CircularProgressIndicator())
               : _error != null
                   ? Center(child: Text(_error.toString()))
@@ -3666,6 +3816,7 @@ class _ContentDraftDetailScreenState extends State<ContentDraftDetailScreen> {
   }
 
   Future<void> _save() async {
+    if (!widget.brand.permissions.editContentDrafts) return;
     setState(() { _saving = true; });
     try {
       await widget.service.updateContentDraft(widget.draftId, {
@@ -3687,6 +3838,7 @@ class _ContentDraftDetailScreenState extends State<ContentDraftDetailScreen> {
   }
 
   Future<void> _improve(String operation) async {
+    if (!widget.brand.permissions.editContentDrafts) return;
     final messenger = ScaffoldMessenger.of(context);
     messenger.showSnackBar(SnackBar(content: Text('Applying $operation…')));
     try {
@@ -3703,6 +3855,7 @@ class _ContentDraftDetailScreenState extends State<ContentDraftDetailScreen> {
   }
 
   Future<void> _delete() async {
+    if (!widget.brand.permissions.deleteContentDrafts) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -3730,12 +3883,13 @@ class _ContentDraftDetailScreenState extends State<ContentDraftDetailScreen> {
     super.dispose();
   }
 
-  Widget _field(String label, TextEditingController ctrl, {int maxLines = 1}) {
+  Widget _field(String label, TextEditingController ctrl, {int maxLines = 1, bool readOnly = false}) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: TextFormField(
         controller: ctrl,
         maxLines: maxLines,
+        readOnly: readOnly,
         decoration: InputDecoration(labelText: label, border: const OutlineInputBorder()),
       ),
     );
@@ -3743,40 +3897,44 @@ class _ContentDraftDetailScreenState extends State<ContentDraftDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final permissions = widget.brand.permissions;
     return Scaffold(
       appBar: AppBar(
         title: Text(_draft?['title']?.toString() ?? 'Content draft'),
         actions: [
           if (!_loading && _draft != null) ...[
-            IconButton(
-              icon: const Icon(Icons.schedule),
-              onPressed: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => SchedulePostScreen(
-                      initialBrandId: widget.brand.id,
-                      initialDraftId: widget.draftId,
-                      initialTitle: _titleCtrl.text,
-                      initialCaption: _captionCtrl.text.isNotEmpty ? _captionCtrl.text : _bodyCtrl.text,
-                      initialPlatform: _draft?['platform']?.toString(),
-                      service: widget.service,
-                      onScheduled: _load,
+            if (permissions.createPosts)
+              IconButton(
+                icon: const Icon(Icons.schedule),
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => SchedulePostScreen(
+                        initialBrandId: widget.brand.id,
+                        initialDraftId: widget.draftId,
+                        initialTitle: _titleCtrl.text,
+                        initialCaption: _captionCtrl.text.isNotEmpty ? _captionCtrl.text : _bodyCtrl.text,
+                        initialPlatform: _draft?['platform']?.toString(),
+                        service: widget.service,
+                        onScheduled: _load,
+                      ),
                     ),
-                  ),
-                );
-              },
-              tooltip: 'Schedule post',
-            ),
-            IconButton(
-              icon: _saving ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.save),
-              onPressed: _saving ? null : _save,
-              tooltip: 'Save',
-            ),
-            IconButton(
-              icon: const Icon(Icons.delete_outline),
-              onPressed: _delete,
-              tooltip: 'Delete',
-            ),
+                  );
+                },
+                tooltip: 'Schedule post',
+              ),
+            if (permissions.editContentDrafts)
+              IconButton(
+                icon: _saving ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.save),
+                onPressed: _saving ? null : _save,
+                tooltip: 'Save',
+              ),
+            if (permissions.deleteContentDrafts)
+              IconButton(
+                icon: const Icon(Icons.delete_outline),
+                onPressed: _delete,
+                tooltip: 'Delete',
+              ),
           ],
         ],
       ),
@@ -3811,14 +3969,15 @@ class _ContentDraftDetailScreenState extends State<ContentDraftDetailScreen> {
                             ListView(
                               padding: const EdgeInsets.all(16),
                               children: [
-                                _field('Title', _titleCtrl),
-                                _field('Hook', _hookCtrl, maxLines: 2),
-                                _field('Body', _bodyCtrl, maxLines: 10),
-                                _field('Caption', _captionCtrl, maxLines: 2),
-                                _field('Call to action', _ctaCtrl),
-                                _field('Hashtags', _tagsCtrl),
+                                _field('Title', _titleCtrl, readOnly: !permissions.editContentDrafts),
+                                _field('Hook', _hookCtrl, maxLines: 2, readOnly: !permissions.editContentDrafts),
+                                _field('Body', _bodyCtrl, maxLines: 10, readOnly: !permissions.editContentDrafts),
+                                _field('Caption', _captionCtrl, maxLines: 2, readOnly: !permissions.editContentDrafts),
+                                _field('Call to action', _ctaCtrl, readOnly: !permissions.editContentDrafts),
+                                _field('Hashtags', _tagsCtrl, readOnly: !permissions.editContentDrafts),
                                 const SizedBox(height: 8),
-                                ElevatedButton(onPressed: _saving ? null : _save, child: const Text('Save changes')),
+                                if (permissions.editContentDrafts)
+                                  ElevatedButton(onPressed: _saving ? null : _save, child: const Text('Save changes')),
                               ],
                             ),
                             // Improve tab
@@ -3843,14 +4002,16 @@ class _ContentDraftDetailScreenState extends State<ContentDraftDetailScreen> {
                                       title: Text(entry[1]),
                                       subtitle: entry[2].isNotEmpty ? Text(entry[2]) : null,
                                       trailing: ElevatedButton(
-                                        onPressed: () {
-                                          final op = entry[0];
-                                          if (op.startsWith('adapt_platform:')) {
-                                            _improve('adapt_platform');
-                                          } else {
-                                            _improve(op);
-                                          }
-                                        },
+                                        onPressed: permissions.editContentDrafts
+                                            ? () {
+                                                final op = entry[0];
+                                                if (op.startsWith('adapt_platform:')) {
+                                                  _improve('adapt_platform');
+                                                } else {
+                                                  _improve(op);
+                                                }
+                                              }
+                                            : null,
                                         child: const Text('Apply'),
                                       ),
                                     ),
@@ -4080,12 +4241,30 @@ class _TrendIntelligenceScreenState extends State<TrendIntelligenceScreen> {
     final brandId = _brandId;
     final recId = int.tryParse(rec['id']?.toString() ?? '');
     if (brandId == null || recId == null) return;
+    final selectedBrand = _brands.where((b) => b.id == brandId).firstOrNull;
+    final isAlreadyPromoted = rec['promoted_draft_id'] != null;
+    if (selectedBrand != null) {
+      final allowed = isAlreadyPromoted
+          ? selectedBrand.permissions.viewContentDrafts
+          : selectedBrand.permissions.createContentDrafts;
+      if (!allowed) {
+        if (mounted) {
+          _showMessage(
+            context,
+            isAlreadyPromoted
+                ? 'You do not have permission to view content drafts.'
+                : 'You do not have permission to create content drafts.',
+          );
+        }
+        return;
+      }
+    }
     try {
       final res = await _service.promoteRecommendationToDraft(brandId, recId);
       final draft = res['data'] as Map<String, dynamic>?;
       final draftId = int.tryParse(draft?['id']?.toString() ?? '');
-      final isAlreadyPromoted = res['already_promoted'] == true;
-      final message = isAlreadyPromoted
+      final alreadyPromotedResponse = res['already_promoted'] == true;
+      final message = alreadyPromotedResponse
           ? 'Recommendation already promoted to a draft.'
           : 'Draft created successfully!';
 
@@ -4094,7 +4273,6 @@ class _TrendIntelligenceScreenState extends State<TrendIntelligenceScreen> {
         await _load();
       }
 
-      final selectedBrand = _brands.where((b) => b.id == brandId).firstOrNull;
       if (draftId != null && selectedBrand != null && mounted) {
         Navigator.of(context).push(
           MaterialPageRoute(
@@ -4693,17 +4871,30 @@ class _TrendIntelligenceScreenState extends State<TrendIntelligenceScreen> {
                               Row(
                                 mainAxisAlignment: MainAxisAlignment.end,
                                 children: [
-                                  FilledButton.icon(
-                                    key: Key('promote-rec-${rec['id']}'),
-                                    onPressed: () => _promoteRec(rec),
-                                    icon: const Icon(Icons.edit_note, size: 16),
-                                    label: Text(
-                                      rec['promoted_draft_id'] != null
-                                          ? 'Open Draft'
-                                          : 'Create Draft',
-                                      style: const TextStyle(fontSize: 12),
+                                  if ((rec['promoted_draft_id'] != null
+                                          ? (_brands
+                                                  .where((b) => b.id == _brandId)
+                                                  .firstOrNull
+                                                  ?.permissions
+                                                  .viewContentDrafts ??
+                                              false)
+                                          : (_brands
+                                                  .where((b) => b.id == _brandId)
+                                                  .firstOrNull
+                                                  ?.permissions
+                                                  .createContentDrafts ??
+                                              false)))
+                                    FilledButton.icon(
+                                      key: Key('promote-rec-${rec['id']}'),
+                                      onPressed: () => _promoteRec(rec),
+                                      icon: const Icon(Icons.edit_note, size: 16),
+                                      label: Text(
+                                        rec['promoted_draft_id'] != null
+                                            ? 'Open Draft'
+                                            : 'Create Draft',
+                                        style: const TextStyle(fontSize: 12),
+                                      ),
                                     ),
-                                  ),
                                   const SizedBox(width: 4),
                                   TextButton.icon(
                                     onPressed: () => _updateRecStatus(rec, 'saved'),
@@ -5443,7 +5634,7 @@ class _MediaStudioScreenState extends State<MediaStudioScreen> {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Expanded(
+                        Expanded(
                                     child: Container(
                                       color: const Color(0xFF1B2A47),
                                       alignment: Alignment.center,
@@ -6024,6 +6215,9 @@ class _SchedulePostScreenState extends State<SchedulePostScreen> {
   List<Brand> _brands = [];
   int? _selectedBrandId;
 
+  Brand? get _selectedBrand =>
+      _brands.where((b) => b.id == _selectedBrandId).firstOrNull;
+
   @override
   void initState() {
     super.initState();
@@ -6063,6 +6257,14 @@ class _SchedulePostScreenState extends State<SchedulePostScreen> {
     if (_selectedBrandId == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Please select a brand.')),
+      );
+      return;
+    }
+    if (_selectedBrand != null && !_selectedBrand!.permissions.createPosts) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('You do not have permission to create posts for this brand.'),
+        ),
       );
       return;
     }
@@ -6203,11 +6405,25 @@ class _SchedulePostScreenState extends State<SchedulePostScreen> {
                       contentPadding: EdgeInsets.zero,
                       title: const Text('Require approval before publishing'),
                       value: _requiresApproval,
-                      onChanged: (val) => setState(() => _requiresApproval = val),
+                      onChanged: (_selectedBrand?.permissions.requestApproval ?? false)
+                          ? (val) => setState(() => _requiresApproval = val)
+                          : null,
                     ),
+                    if (_selectedBrand != null &&
+                        !_selectedBrand!.permissions.createPosts)
+                      const Padding(
+                        padding: EdgeInsets.only(top: 8),
+                        child: Text(
+                          'You do not have permission to create posts for this brand.',
+                          style: TextStyle(color: Colors.orange),
+                        ),
+                      ),
                     const SizedBox(height: 24),
                     FilledButton(
-                      onPressed: _submit,
+                      onPressed: (_selectedBrand != null &&
+                              !_selectedBrand!.permissions.createPosts)
+                          ? null
+                          : _submit,
                       child: const Text('Confirm Schedule'),
                     ),
                   ],
@@ -6234,6 +6450,7 @@ class _AutopilotScreenState extends State<AutopilotScreen> {
   String _mode = 'ai_assisted';
   int _postsPerWeek = 3;
   int? _brandId;
+  Brand? _selectedBrand;
   String? _error;
 
   @override
@@ -6248,6 +6465,7 @@ class _AutopilotScreenState extends State<AutopilotScreen> {
     try {
       final brands = await _service.fetchBrands();
       if (brands.isNotEmpty) {
+        _selectedBrand = brands.first;
         _brandId = brands.first.id;
         if (_brandId != null) {
           final settings = await _service.getAutopilotSettings(_brandId!);
@@ -6264,7 +6482,10 @@ class _AutopilotScreenState extends State<AutopilotScreen> {
   }
 
   Future<void> _toggleAutopilot() async {
-    if (_brandId == null) return;
+    if (_brandId == null ||
+        !(_selectedBrand?.permissions.manageBrandSettings ?? false)) {
+      return;
+    }
     setState(() => _isLoading = true);
     try {
       if (_isEnabled) {
@@ -6293,7 +6514,10 @@ class _AutopilotScreenState extends State<AutopilotScreen> {
   }
 
   Future<void> _triggerCycle() async {
-    if (_brandId == null) return;
+    if (_brandId == null ||
+        !(_selectedBrand?.permissions.manageBrandSettings ?? false)) {
+      return;
+    }
     setState(() => _isLoading = true);
     try {
       await _service.triggerAutopilot(_brandId!);
@@ -6345,7 +6569,9 @@ class _AutopilotScreenState extends State<AutopilotScreen> {
                                   ),
                                   Switch(
                                     value: _isEnabled,
-                                    onChanged: (_) => _toggleAutopilot(),
+                                    onChanged: (_selectedBrand?.permissions.manageBrandSettings ?? false)
+                                        ? (_) => _toggleAutopilot()
+                                        : null,
                                   ),
                                 ],
                               ),
@@ -6387,7 +6613,9 @@ class _AutopilotScreenState extends State<AutopilotScreen> {
                       ),
                       const SizedBox(height: 24),
                       FilledButton.icon(
-                        onPressed: _triggerCycle,
+                        onPressed: (_selectedBrand?.permissions.manageBrandSettings ?? false)
+                            ? _triggerCycle
+                            : null,
                         icon: const Icon(Icons.play_arrow),
                         label: const Text('Run Autopilot Cycle Now'),
                       ),
@@ -6904,6 +7132,7 @@ class Brand {
     required this.id,
     required this.name,
     required this.status,
+    this.userId,
     this.description,
     this.industry,
     this.niche,
@@ -6915,8 +7144,26 @@ class Brand {
     this.language,
     this.tone,
     this.logoUrl,
+    this.currentUserRole,
+    this.currentUserMembershipStatus,
+    this.permissions = const BrandPermissions(),
     this.settings = const {},
   });
+
+  static const Map<String, String> _roleLabels = {
+    'owner': 'Owner',
+    'admin': 'Admin',
+    'editor': 'Editor',
+    'reviewer': 'Reviewer',
+    'viewer': 'Viewer',
+  };
+
+  static const Map<String, String> _membershipStatusLabels = {
+    'active': 'Active',
+    'pending': 'Pending',
+    'suspended': 'Suspended',
+    'revoked': 'Revoked',
+  };
 
   factory Brand.fromJson(Map<String, dynamic> json) {
     final settings = json['settings'];
@@ -6931,9 +7178,14 @@ class Brand {
       }
     }
     return Brand(
-      id: json['id'] ?? 0,
-      name: json['name'] ?? 'Unnamed brand',
-      status: json['status'] ?? 'active',
+      id: _parseNullableInt(json['id']) ?? 0,
+      userId: _parseNullableInt(json['user_id']),
+      name: json['name'] is String && (json['name'] as String).isNotEmpty
+          ? json['name'] as String
+          : (json['name']?.toString() ?? 'Unnamed brand'),
+      status: json['status'] is String && (json['status'] as String).isNotEmpty
+          ? json['status'] as String
+          : (json['status']?.toString() ?? 'active'),
       description: json['description']?.toString(),
       industry: (json['industry'] ?? json['category'])?.toString(),
       niche: json['niche']?.toString(),
@@ -6947,13 +7199,32 @@ class Brand {
       language: json['language']?.toString(),
       tone: json['tone']?.toString(),
       logoUrl: logoUrl,
+      currentUserRole: _parseNullableString(json['current_user_role']),
+      currentUserMembershipStatus: _parseNullableString(
+        json['current_user_membership_status'],
+      ),
+      permissions: BrandPermissions.fromJson(json['permissions']),
       settings: settings is Map
           ? Map<String, dynamic>.from(settings)
           : const {},
     );
   }
 
+  static int? _parseNullableInt(dynamic value) {
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value);
+    return null;
+  }
+
+  static String? _parseNullableString(dynamic value) {
+    if (value is! String) return null;
+    final trimmed = value.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
   final int id;
+  final int? userId;
   final String name;
   final String status;
   final String? description;
@@ -6967,10 +7238,42 @@ class Brand {
   final String? language;
   final String? tone;
   final String? logoUrl;
+  final String? currentUserRole;
+  final String? currentUserMembershipStatus;
+  final BrandPermissions permissions;
   final Map<String, dynamic> settings;
+
+  /// Human-readable label for [currentUserRole], or `null` when absent.
+  /// Unknown non-null roles are labeled `'Unknown role'` and never grant access.
+  String? get roleLabel {
+    final raw = currentUserRole?.toLowerCase();
+    if (raw == null) return null;
+    return _roleLabels[raw] ?? 'Unknown role';
+  }
+
+  /// Whether [currentUserRole] is a recognized backend role.
+  bool get hasRecognizedRole {
+    final raw = currentUserRole?.toLowerCase();
+    return raw != null && _roleLabels.containsKey(raw);
+  }
+
+  /// Human-readable label for [currentUserMembershipStatus], or `null` when absent.
+  String? get membershipStatusLabel {
+    final raw = currentUserMembershipStatus?.toLowerCase();
+    if (raw == null) return null;
+    return _membershipStatusLabels[raw] ?? 'Unknown status';
+  }
+
+  /// True when the caller is a non-owner member whose status is not `active`.
+  bool get isInactiveMember {
+    final role = currentUserRole?.toLowerCase();
+    if (role == null || role == 'owner') return false;
+    return currentUserMembershipStatus?.toLowerCase() != 'active';
+  }
 
   Map<String, dynamic> toJson() => {
     'id': id,
+    'user_id': userId,
     'name': name,
     'status': status,
     'description': description,
@@ -6984,8 +7287,63 @@ class Brand {
     'language': language,
     'tone': tone,
     'logo_url': logoUrl,
+    'current_user_role': currentUserRole,
+    'current_user_membership_status': currentUserMembershipStatus,
+    'permissions': permissions.toJson(),
     'settings': settings,
   };
+}
+
+/// Compact badge presenting the current caller's brand role and membership
+/// status without implying permissions or displaying inactive members as active.
+class BrandRoleBadge extends StatelessWidget {
+  const BrandRoleBadge({super.key, required this.brand});
+
+  final Brand brand;
+
+  @override
+  Widget build(BuildContext context) {
+    final roleLabel = brand.roleLabel;
+    final statusLabel = brand.membershipStatusLabel;
+    if (roleLabel == null && statusLabel == null) {
+      return const SizedBox.shrink();
+    }
+
+    final isOwner = brand.currentUserRole?.toLowerCase() == 'owner';
+    final isActive = brand.currentUserMembershipStatus?.toLowerCase() == 'active';
+    final isInactive = brand.isInactiveMember;
+
+    final Color badgeColor;
+    if (isInactive) {
+      badgeColor = Colors.orange;
+    } else if (isOwner || isActive) {
+      badgeColor = const Color(0xFF35D0BA);
+    } else {
+      badgeColor = Colors.grey;
+    }
+
+    final parts = <String>[
+      ?roleLabel,
+      if (!isOwner && statusLabel != null) statusLabel,
+    ];
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: badgeColor.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: badgeColor.withValues(alpha: 0.45)),
+      ),
+      child: Text(
+        parts.join(' · '),
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: badgeColor,
+        ),
+      ),
+    );
+  }
 }
 
 class ApiException implements Exception {

@@ -284,7 +284,17 @@ void main() {
         return http.Response(
           jsonEncode({
             'data': [
-              {'id': 1, 'name': 'Apex Habits', 'status': 'active'},
+              {
+                'id': 1,
+                'name': 'Apex Habits',
+                'status': 'active',
+                'current_user_role': 'owner',
+                'permissions': {
+                  'view_brand': true,
+                  'view_content_drafts': true,
+                  'create_content_drafts': true,
+                },
+              },
             ],
           }),
           200,
@@ -356,7 +366,17 @@ Future<http.Response> _brandAndDraftsHandler(http.Request req) async {
   return http.Response(
     jsonEncode({
       'data': [
-        {'id': 1, 'name': 'Apex Habits', 'status': 'active'},
+        {
+          'id': 1,
+          'name': 'Apex Habits',
+          'status': 'active',
+          'current_user_role': 'owner',
+          'permissions': {
+            'view_brand': true,
+            'view_content_drafts': true,
+            'create_content_drafts': true,
+          },
+        },
       ],
     }),
     200,
